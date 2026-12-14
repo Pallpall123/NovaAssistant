@@ -23,6 +23,7 @@ class MainActivity : Activity() {
 
     private lateinit var state: TextView
     private lateinit var hint: TextView
+    private lateinit var voiceStatus: TextView
 
     private val microphoneRequest = 100
     private val speechRequest = 200
@@ -86,6 +87,17 @@ class MainActivity : Activity() {
         }
         root.addView(hint, matchWrap())
 
+        voiceStatus = TextView(this).apply {
+            text = "جاري تجهيز نموذج بصمة الصوت..."
+            textSize = 15f
+            setTextColor(gold)
+            gravity = Gravity.CENTER
+        }
+
+        val statusParams = matchWrap()
+        statusParams.topMargin = 24
+        root.addView(voiceStatus, statusParams)
+
         val button = Button(this).apply {
             text = "تشغيل نوفا"
             setTextColor(Color.WHITE)
@@ -100,6 +112,16 @@ class MainActivity : Activity() {
         root.addView(button, buttonParams)
 
         setContentView(root)
+
+        VoicePrint.initialize(this) { success, message ->
+            if (success) {
+                voiceStatus.text = message
+                voiceStatus.setTextColor(Color.GREEN)
+            } else {
+                voiceStatus.text = message
+                voiceStatus.setTextColor(Color.RED)
+            }
+        }
     }
 
     private fun startNova() {
@@ -125,7 +147,10 @@ class MainActivity : Activity() {
                 )
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ar-EG")
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "ar-EG")
-                putExtra(RecognizerIntent.EXTRA_PROMPT, "اتفضل يا بودي، نوفا بتسمعك")
+                putExtra(
+                    RecognizerIntent.EXTRA_PROMPT,
+                    "اتفضل يا بودي، نوفا بتسمعك"
+                )
             }
 
             state.text = "نوفا بيسمعك..."
@@ -136,6 +161,7 @@ class MainActivity : Activity() {
         } catch (e: Exception) {
             state.text = "تعذر تشغيل التعرف على الصوت"
             hint.text = "تأكد من وجود خدمة التعرف على الكلام"
+
             Toast.makeText(
                 this,
                 "خدمة التعرف على الصوت غير متاحة",
