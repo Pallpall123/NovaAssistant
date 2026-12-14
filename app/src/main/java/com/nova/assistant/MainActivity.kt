@@ -5,6 +5,7 @@ import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Bundle
 import android.graphics.Color
 import android.speech.RecognizerIntent
@@ -27,6 +28,7 @@ class MainActivity : Activity() {
 
     private val microphoneRequest = 100
     private val speechRequest = 200
+    private val modelRequest = 300
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -68,7 +70,7 @@ class MainActivity : Activity() {
 
         val orbParams = LinearLayout.LayoutParams(190, 190)
         orbParams.gravity = Gravity.CENTER
-        orbParams.topMargin = 70
+        orbParams.topMargin = 55
         root.addView(orb, orbParams)
 
         state = TextView(this).apply {
@@ -88,17 +90,30 @@ class MainActivity : Activity() {
         root.addView(hint, matchWrap())
 
         voiceStatus = TextView(this).apply {
-            text = "جاري تجهيز نموذج بصمة الصوت..."
+            text = "لم يتم اختيار نموذج البصمة بعد"
             textSize = 15f
             setTextColor(gold)
             gravity = Gravity.CENTER
         }
 
         val statusParams = matchWrap()
-        statusParams.topMargin = 24
+        statusParams.topMargin = 22
         root.addView(voiceStatus, statusParams)
 
-        val button = Button(this).apply {
+        val chooseButton = Button(this).apply {
+            text = "اختيار ملف بصمة الصوت"
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.DKGRAY)
+            setOnClickListener {
+                chooseModelFile()
+            }
+        }
+
+        val chooseParams = matchWrap()
+        chooseParams.topMargin = 20
+        root.addView(chooseButton, chooseParams)
+
+        val startButton = Button(this).apply {
             text = "تشغيل نوفا"
             setTextColor(Color.WHITE)
             setBackgroundColor(red)
@@ -107,20 +122,31 @@ class MainActivity : Activity() {
             }
         }
 
-        val buttonParams = matchWrap()
-        buttonParams.topMargin = 28
-        root.addView(button, buttonParams)
+        val startParams = matchWrap()
+        startParams.topMargin = 12
+        root.addView(startButton, startParams)
 
         setContentView(root)
+    }
 
-        VoicePrint.initialize(this) { success, message ->
-            if (success) {
-                voiceStatus.text = message
-                voiceStatus.setTextColor(Color.GREEN)
-            } else {
-                voiceStatus.text = message
-                voiceStatus.setTextColor(Color.RED)
-            }
+    private fun chooseModelFile() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+        }
+
+        startActivityForResult(intent, modelRequest)
+    }
+
+    private fun processModel(uri: Uri) {
+        voiceStatus.text = "جاري تجهيز نموذج البصمة..."
+        voiceStatus.setTextColor(gold)
+
+        VoicePrint.initializeFromUri(this, uri) { success, message ->
+            voiceStatus.text = message
+            voiceStatus.setTextColor(
+                if (success) Color.GREEN else Color.RED
+            )
         }
     }
 
@@ -198,24 +224,25 @@ class MainActivity : Activity() {
     ) {
         super.onActivityResult(requestCode, resultCode, data)
 
+        if (resultCode != RESULT_OK || data?.data == null) return
+
+        if (requestCode == modelRequest) {
+            processModel(data.data!!)
+        }
+
         if (requestCode == speechRequest) {
-            if (resultCode == RESULT_OK) {
-                val results = data?.getStringArrayListExtra(
-                    RecognizerIntent.EXTRA_RESULTS
-                )
+            val results = data.getStringArrayListExtra(
+                RecognizerIntent.EXTRA_RESULTS
+            )
 
-                val spokenText = results?.firstOrNull()
+            val spokenText = results?.firstOrNull()
 
-                if (!spokenText.isNullOrBlank()) {
-                    state.text = "سمعتك يا بودي"
-                    hint.text = spokenText
-                } else {
-                    state.text = "معرفتش أسمع الكلام"
-                    hint.text = "حاول تتكلم مرة تانية"
-                }
+            if (!spokenText.isNullOrBlank()) {
+                state.text = "سمعتك يا بودي"
+                hint.text = spokenText
             } else {
-                state.text = "نوفا جاهز"
-                hint.text = "اضغط تشغيل نوفا وحاول تاني"
+                state.text = "معرفتش أسمع الكلام"
+                hint.text = "حاول تتكلم مرة تانية"
             }
         }
     }
