@@ -2,22 +2,18 @@
 package com.nova.assistant
 
 import android.content.Context
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import com.k2fsa.sherpa.onnx.SpeakerEmbeddingExtractor
 import com.k2fsa.sherpa.onnx.SpeakerEmbeddingExtractorConfig
 import com.k2fsa.sherpa.onnx.SpeakerEmbeddingManager
 import java.io.File
-import java.net.HttpURLConnection
-import java.net.URL
 
 object VoicePrint {
 
     private const val MODEL_NAME =
         "3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx"
-
-    private const val MODEL_URL =
-        "https://github.com/Pallpall123/NovaAssistant/releases/download/v0.1.1/3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx"
 
     var extractor: SpeakerEmbeddingExtractor? = null
         private set
@@ -25,8 +21,11 @@ object VoicePrint {
     var manager: SpeakerEmbeddingManager? = null
         private set
 
-    fun initialize(
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    fun initializeFromUri(
         context: Context,
+        uri: Uri,
         onResult: (Boolean, String) -> Unit
     ) {
         val appContext = context.applicationContext
@@ -35,21 +34,17 @@ object VoicePrint {
             try {
                 val modelFile = File(appContext.filesDir, MODEL_NAME)
 
-                if (!modelFile.exists() || modelFile.length() < 1_000_000) {
-                    val connection =
-                        URL(MODEL_URL).openConnection() as HttpURLConnection
+                val input = appContext.contentResolver.openInputStream(uri)
+                    ?: throw Exception("تعذر فتح ملف النموذج")
 
-                    connection.connectTimeout = 30000
-                    connection.readTimeout = 120000
-                    connection.instanceFollowRedirects = true
-
-                    connection.inputStream.use { input ->
-                        modelFile.outputStream().use { output ->
-                            input.copyTo(output)
-                        }
+                input.use { source ->
+                    modelFile.outputStream().use { destination ->
+                        source.copyTo(destination)
                     }
+                }
 
-                    connection.disconnect()
+                if (!modelFile.exists() || modelFile.length() < 1_000_000) {
+                    throw Exception("ملف النموذج غير مكتمل")
                 }
 
                 val newExtractor = SpeakerEmbeddingExtractor(
@@ -62,21 +57,22 @@ object VoicePrint {
                     )
                 )
 
-                val newManager =
-                    SpeakerEmbeddingManager(dim = newExtractor.dim())
+                val newManager = SpeakerEmbeddingManager(
+                    dim = newExtractor.dim()
+                )
 
                 extractor = newExtractor
                 manager = newManager
 
-                Handler(Looper.getMainLooper()).post {
-                    onResult(true, "تم تحميل نموذج البصمة وتجهيزه")
+                mainHandler.post {
+                    onResult(true, "تم تجهيز نموذج بصمة الصوت بنجاح")
                 }
 
             } catch (e: Exception) {
-                Handler(Looper.getMainLooper()).post {
+                mainHandler.post {
                     onResult(
                         false,
-                        "تعذر تجهيز البصمة: ${e.message}"
+                        "فشل تجهيز النموذج: ${e.message}"
                     )
                 }
             }
