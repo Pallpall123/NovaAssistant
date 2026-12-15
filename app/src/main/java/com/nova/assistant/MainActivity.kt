@@ -17,7 +17,6 @@ import android.net.Uri
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
-import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
 
@@ -27,9 +26,9 @@ class MainActivity : AppCompatActivity() {
         registerForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
             if (uri != null) {
                 statusText.text = "جاري تجهيز نموذج بصمة الصوت..."
+
                 VoicePrint.initializeFromUri(this, uri) { success, message ->
-                    statusText.text = message
-                    Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+                    showResult(success, message)
                 }
             }
         }
@@ -56,6 +55,8 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+    private val pendingAction = "none"
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -63,10 +64,6 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             setPadding(32, 40, 32, 40)
-            layoutParams = ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-            )
         }
 
         val title = TextView(this).apply {
@@ -79,7 +76,7 @@ class MainActivity : AppCompatActivity() {
             text = "أهلاً بيك، أنا نوفا."
             textSize = 18f
             gravity = Gravity.CENTER
-            setPadding(8, 30, 8, 30)
+            setPadding(8, 25, 8, 25)
         }
 
         val chooseModelButton = Button(this).apply {
@@ -92,7 +89,14 @@ class MainActivity : AppCompatActivity() {
         val registerButton = Button(this).apply {
             text = "تسجيل بصمتي"
             setOnClickListener {
-                checkMicrophonePermission()
+                checkMicrophonePermission("register")
+            }
+        }
+
+        val verifyButton = Button(this).apply {
+            text = "اختبار بصمتي الصوتية"
+            setOnClickListener {
+                checkMicrophonePermission("verify")
             }
         }
 
@@ -105,50 +109,79 @@ class MainActivity : AppCompatActivity() {
 
         layout.addView(title)
         layout.addView(statusText)
-        layout.addView(
+
+        listOf(
             chooseModelButton,
-            LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-        )
-        layout.addView(
             registerButton,
-            LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
+            verifyButton,
+            speakButton
+        ).forEach { button ->
+            layout.addView(
+                button,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    bottomMargin = 8
+                }
             )
-        )
-        layout.addView(
-            speakButton,
-            LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-        )
+        }
 
         setContentView(layout)
     }
 
-    private fun checkMicrophonePermission() {
-        if (ContextCompat.checkSelfPermission(
+    private fun checkMicrophonePermission(action: String) {
+        if (
+            ContextCompat.checkSelfPermission(
                 this,
                 Manifest.permission.RECORD_AUDIO
             ) == PackageManager.PERMISSION_GRANTED
         ) {
-            registerMyVoice()
+            performVoiceAction(action)
         } else {
+            requestedAction = action
             permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
 
+    private var requestedAction = "none"
+
+    private fun performVoiceAction(action: String) {
+        when (action) {
+            "register" -> registerMyVoice()
+            "verify" -> verifyMyVoice()
+        }
+    }
+
     private fun registerMyVoice() {
-        statusText.text = "اتكلم دلوقتي لمدة 5 ثواني لتسجيل بصمتك..."
+        statusText.text = "اتكلم لمدة 5 ثوانٍ لتسجيل بصمتك..."
 
         VoicePrint.registerOwner(this) { success, message ->
-            statusText.text = message
-            Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+            showResult(success, message)
         }
+    }
+
+    private fun verifyMyVoice() {
+        if (!VoicePrint.hasOwnerVoice(this)) {
+            statusText.text = "سجل بصمتك أولًا."
+            return
+        }
+
+        statusText.text = "اتكلم لمدة 5 ثوانٍ لاختبار مطابقة صوتك..."
+
+        VoicePrint.verifyOwner(this) { success, message ->
+            showResult(success, message)
+        }
+    }
+
+    private fun showResult(success: Boolean, message: String) {
+        statusText.text = message
+
+        Toast.makeText(
+            this,
+            message,
+            Toast.LENGTH_LONG
+        ).show()
     }
 
     private fun startSpeechRecognition() {
@@ -158,7 +191,10 @@ class MainActivity : AppCompatActivity() {
                 RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
             )
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ar-EG")
-            putExtra(RecognizerIntent.EXTRA_PROMPT, "اتكلم يا صاحبي...")
+            putExtra(
+                RecognizerIntent.EXTRA_PROMPT,
+                "اتكلم يا صاحبي..."
+            )
         }
 
         try {
@@ -166,5 +202,10 @@ class MainActivity : AppCompatActivity() {
         } catch (e: Exception) {
             statusText.text = "خدمة التعرف على الصوت غير متاحة."
         }
+    }
+
+    private fun performPendingAction() {
+        performVoiceAction(requestedAction)
+        requestedAction = "none"
     }
 }
