@@ -5,6 +5,7 @@ import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Bundle
 import android.speech.RecognizerIntent
 import android.view.Gravity
@@ -13,7 +14,6 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
-import android.net.Uri
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
@@ -21,6 +21,8 @@ import androidx.core.content.ContextCompat
 class MainActivity : AppCompatActivity() {
 
     private lateinit var statusText: TextView
+
+    private var requestedAction = "none"
 
     private val modelPicker =
         registerForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
@@ -34,19 +36,29 @@ class MainActivity : AppCompatActivity() {
         }
 
     private val permissionLauncher =
-        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        registerForActivityResult(
+            ActivityResultContracts.RequestPermission()
+        ) { granted ->
+
             if (granted) {
-                registerMyVoice()
+                performVoiceAction(requestedAction)
             } else {
-                statusText.text = "لازم تسمح لنوفا باستخدام الميكروفون."
+                statusText.text = "يجب السماح باستخدام الميكروفون."
             }
+
+            requestedAction = "none"
         }
 
     private val speechLauncher =
-        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        registerForActivityResult(
+            ActivityResultContracts.StartActivityForResult()
+        ) { result ->
+
             if (result.resultCode == Activity.RESULT_OK) {
                 val words = result.data
-                    ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                    ?.getStringArrayListExtra(
+                        RecognizerIntent.EXTRA_RESULTS
+                    )
                     ?.firstOrNull()
 
                 statusText.text = words ?: "لم أستطع فهم الكلام."
@@ -54,8 +66,6 @@ class MainActivity : AppCompatActivity() {
                 statusText.text = "لم يتم التقاط صوت."
             }
         }
-
-    private val pendingAction = "none"
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -89,21 +99,21 @@ class MainActivity : AppCompatActivity() {
         val registerButton = Button(this).apply {
             text = "تسجيل بصمتي"
             setOnClickListener {
-                checkMicrophonePermission("register")
+                requestVoiceAction("register")
             }
         }
 
         val verifyButton = Button(this).apply {
             text = "اختبار بصمتي الصوتية"
             setOnClickListener {
-                checkMicrophonePermission("verify")
+                requestVoiceAction("verify")
             }
         }
 
-        val speakButton = Button(this).apply {
+        val startButton = Button(this).apply {
             text = "تشغيل نوفا"
             setOnClickListener {
-                startSpeechRecognition()
+                requestVoiceAction("start")
             }
         }
 
@@ -114,7 +124,7 @@ class MainActivity : AppCompatActivity() {
             chooseModelButton,
             registerButton,
             verifyButton,
-            speakButton
+            startButton
         ).forEach { button ->
             layout.addView(
                 button,
@@ -130,9 +140,16 @@ class MainActivity : AppCompatActivity() {
         setContentView(layout)
     }
 
-    private fun checkMicrophonePermission(action: String) {
-        if (
-            ContextCompat.checkSelfPermission(
+    private fun requestVoiceAction(action: String) {
+
+        if (action != "register" &&
+            !VoicePrint.hasOwnerVoice(this)
+        ) {
+            statusText.text = "سجل بصمتك الصوتية أولاً."
+            return
+        }
+
+        if (ContextCompat.checkSelfPermission(
                 this,
                 Manifest.permission.RECORD_AUDIO
             ) == PackageManager.PERMISSION_GRANTED
@@ -140,57 +157,70 @@ class MainActivity : AppCompatActivity() {
             performVoiceAction(action)
         } else {
             requestedAction = action
-            permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            permissionLauncher.launch(
+                Manifest.permission.RECORD_AUDIO
+            )
         }
     }
-
-    private var requestedAction = "none"
 
     private fun performVoiceAction(action: String) {
+
         when (action) {
-            "register" -> registerMyVoice()
-            "verify" -> verifyMyVoice()
+
+            "register" -> {
+                statusText.text =
+                    "اتكلم لمدة 5 ثوانٍ لتسجيل بصمتك..."
+
+                VoicePrint.registerOwner(this) { success, message ->
+                    showResult(success, message)
+                }
+            }
+
+            "verify" -> {
+                checkVoiceIdentity(false)
+            }
+
+            "start" -> {
+                checkVoiceIdentity(true)
+            }
         }
     }
 
-    private fun registerMyVoice() {
-        statusText.text = "اتكلم لمدة 5 ثوانٍ لتسجيل بصمتك..."
+    private fun checkVoiceIdentity(startAfterMatch: Boolean) {
 
-        VoicePrint.registerOwner(this) { success, message ->
-            showResult(success, message)
+        statusText.text =
+            "جاري التحقق من بصمتك... اتكلم لمدة 5 ثوانٍ."
+
+        VoicePrint.verifyOwner(this) { matched, message ->
+
+            showResult(matched, message)
+
+            if (matched && startAfterMatch) {
+                statusText.postDelayed({
+                    startSpeechRecognition()
+                }, 500)
+            } else if (!matched && startAfterMatch) {
+                statusText.text =
+                    "$message\nتم رفض تشغيل نوفا."
+            }
         }
-    }
-
-    private fun verifyMyVoice() {
-        if (!VoicePrint.hasOwnerVoice(this)) {
-            statusText.text = "سجل بصمتك أولًا."
-            return
-        }
-
-        statusText.text = "اتكلم لمدة 5 ثوانٍ لاختبار مطابقة صوتك..."
-
-        VoicePrint.verifyOwner(this) { success, message ->
-            showResult(success, message)
-        }
-    }
-
-    private fun showResult(success: Boolean, message: String) {
-        statusText.text = message
-
-        Toast.makeText(
-            this,
-            message,
-            Toast.LENGTH_LONG
-        ).show()
     }
 
     private fun startSpeechRecognition() {
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+
+        statusText.text = "نوفا جاهزة، اتكلم..."
+
+        val intent = Intent(
+            RecognizerIntent.ACTION_RECOGNIZE_SPEECH
+        ).apply {
             putExtra(
                 RecognizerIntent.EXTRA_LANGUAGE_MODEL,
                 RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
             )
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ar-EG")
+            putExtra(
+                RecognizerIntent.EXTRA_LANGUAGE,
+                "ar-EG"
+            )
             putExtra(
                 RecognizerIntent.EXTRA_PROMPT,
                 "اتكلم يا صاحبي..."
@@ -200,12 +230,21 @@ class MainActivity : AppCompatActivity() {
         try {
             speechLauncher.launch(intent)
         } catch (e: Exception) {
-            statusText.text = "خدمة التعرف على الصوت غير متاحة."
+            statusText.text =
+                "خدمة التعرف على الصوت غير متاحة."
         }
     }
 
-    private fun performPendingAction() {
-        performVoiceAction(requestedAction)
-        requestedAction = "none"
+    private fun showResult(
+        success: Boolean,
+        message: String
+    ) {
+        statusText.text = message
+
+        Toast.makeText(
+            this,
+            message,
+            Toast.LENGTH_LONG
+        ).show()
     }
 }
