@@ -22,25 +22,22 @@ import java.util.concurrent.atomic.AtomicBoolean
 object VoskWakeWord {
 
     private const val RATE = 16000
-    private const val TEST_DURATION = 10000L
-
     private val executor = Executors.newSingleThreadExecutor()
     private val handler = Handler(Looper.getMainLooper())
 
     @Volatile private var model: Model? = null
-    @Volatile private var recording = false
-
+    private val listening = AtomicBoolean(false)
     private val stopRequested = AtomicBoolean(false)
 
-    private fun sendResult(
+    private fun deliver(
         callback: (Boolean, String) -> Unit,
         success: Boolean,
         message: String
     ) {
-        handler.post {
-            callback(success, message)
-        }
+        handler.post { callback(success, message) }
     }
+
+    fun isReady(): Boolean = model != null
 
     fun importModel(
         context: Context,
@@ -52,43 +49,31 @@ object VoskWakeWord {
         executor.execute {
             try {
                 val source = DocumentFile.fromTreeUri(app, uri)
-                    ?: throw Exception("تعذر قراءة مجلد النموذج")
+                    ?: throw Exception("تعذر قراءة المجلد")
 
-                val target = File(
-                    app.filesDir,
-                    "vosk-model-ar-mgb2-0.4"
-                )
+                val target = File(app.filesDir, "vosk-model-ar-mgb2-0.4")
 
                 model?.close()
                 model = null
 
-                if (target.exists()) {
-                    target.deleteRecursively()
-                }
-
+                if (target.exists()) target.deleteRecursively()
                 target.mkdirs()
 
-                fun copyTree(
-                    sourceDir: DocumentFile,
-                    destination: File
-                ) {
+                fun copyTree(folder: DocumentFile, destination: File) {
                     destination.mkdirs()
 
-                    for (item in sourceDir.listFiles()) {
+                    for (item in folder.listFiles()) {
                         val name = item.name ?: continue
                         val output = File(destination, name)
 
                         if (item.isDirectory) {
                             copyTree(item, output)
                         } else {
-                            app.contentResolver
-                                .openInputStream(item.uri)?.use { input ->
-                                    output.outputStream().use { out ->
-                                        input.copyTo(out)
-                                    }
-                                } ?: throw Exception(
-                                "تعذر نسخ الملف: $name"
-                            )
+                            app.contentResolver.openInputStream(item.uri)?.use { input ->
+                                output.outputStream().use { out ->
+                                    input.copyTo(out)
+                                }
+                            } ?: throw Exception("تعذر نسخ $name")
                         }
                     }
                 }
@@ -100,21 +85,15 @@ object VoskWakeWord {
                     !File(target, "conf").exists() ||
                     !File(target, "graph").exists()
                 ) {
-                    throw Exception(
-                        "اختار مجلد النموذج العربي نفسه"
-                    )
+                    throw Exception("اختار مجلد النموذج العربي نفسه")
                 }
 
                 model = Model(target.absolutePath)
 
-                sendResult(
-                    callback,
-                    true,
-                    "تم تحميل نموذج Vosk العربي بنجاح"
-                )
+                deliver(callback, true, "تم تحميل نموذج Vosk العربي بنجاح")
 
             } catch (e: Exception) {
-                sendResult(
+                deliver(
                     callback,
                     false,
                     "فشل تحميل النموذج: ${e.message}"
@@ -123,51 +102,53 @@ object VoskWakeWord {
         }
     }
 
-    fun isReady(): Boolean {
-        return model != null
-    }
-
-    private fun normalizeArabic(text: String): String {
-        return text
-            .lowercase()
-            .replace("أ", "ا")
-            .replace("إ", "ا")
-            .replace("آ", "ا")
-            .replace("ٱ", "ا")
-            .replace("ى", "ي")
-            .replace("ة", "ه")
-            .replace("ؤ", "و")
-            .replace("ئ", "ي")
-            .replace(Regex("[ًٌٍَُِّْـ]"), "")
-            .replace(Regex("[^ء-ي ]"), " ")
-            .trim()
-            .replace(Regex("\\s+"), " ")
-    }
-
-    private fun containsWakeWord(text: String): Boolean {
-        val normalized = normalizeArabic(text)
-
-        val acceptedWords = listOf(
-            "ريلمي",
-            "ريلمى",
-            "ريلمي"
-        )
-
-        return acceptedWords.any { word ->
-            normalized.split(" ").any { it == word }
-        }
-    }
-
-    fun recognizeTest(
+    fun loadSavedModel(
         context: Context,
         callback: (Boolean, String) -> Unit
     ) {
-        if (recording) {
-            sendResult(
-                callback,
-                false,
-                "الاستماع يعمل بالفعل"
-            )
+        if (model != null) {
+            deliver(callback, true, "النموذج جاهز")
+            return
+        }
+
+        val app = context.applicationContext
+
+        executor.execute {
+            try {
+                val folder = File(
+                    app.filesDir,
+                    "vosk-model-ar-mgb2-0.4"
+                )
+
+                if (
+                    !File(folder, "am").exists() ||
+                    !File(folder, "conf").exists() ||
+                    !File(folder, "graph").exists()
+                ) {
+                    throw Exception("استورد نموذج التعرف العربي أولاً")
+                }
+
+                model = Model(folder.absolutePath)
+
+                deliver(callback, true, "تم تجهيز نموذج التعرف العربي")
+
+            } catch (e: Exception) {
+                deliver(
+                    callback,
+                    false,
+                    "تعذر تجهيز النموذج: ${e.message}"
+                )
+            }
+        }
+    }
+
+    fun listenForCommand(
+        context: Context,
+        durationMs: Long = 6500L,
+        callback: (Boolean, String) -> Unit
+    ) {
+        if (!listening.compareAndSet(false, true)) {
+            deliver(callback, false, "الاستماع يعمل بالفعل")
             return
         }
 
@@ -177,13 +158,14 @@ object VoskWakeWord {
                 Manifest.permission.RECORD_AUDIO
             ) != PackageManager.PERMISSION_GRANTED
         ) {
-            sendResult(
-                callback,
-                false,
-                "اسمح لنوفا باستخدام الميكروفون أولًا"
-            )
+            listening.set(false)
+            deliver(callback, false, "إذن الميكروفون غير متاح")
             return
         }
+
+        stopRequested.set(false)
+
+        val app = context.applicationContext
 
         executor.execute {
             var audio: AudioRecord? = null
@@ -191,15 +173,15 @@ object VoskWakeWord {
 
             try {
                 val currentModel = model
-                    ?: throw Exception("استورد نموذج Vosk أولًا")
+                    ?: throw Exception("نموذج Vosk غير جاهز")
 
-                val minimumBuffer = AudioRecord.getMinBufferSize(
+                val minimum = AudioRecord.getMinBufferSize(
                     RATE,
                     AudioFormat.CHANNEL_IN_MONO,
                     AudioFormat.ENCODING_PCM_16BIT
                 )
 
-                if (minimumBuffer <= 0) {
+                if (minimum <= 0) {
                     throw Exception("الميكروفون غير متاح")
                 }
 
@@ -208,134 +190,63 @@ object VoskWakeWord {
                     RATE,
                     AudioFormat.CHANNEL_IN_MONO,
                     AudioFormat.ENCODING_PCM_16BIT,
-                    maxOf(minimumBuffer * 2, 8192)
+                    maxOf(minimum, 8192)
                 )
 
-                if (
-                    audio.state != AudioRecord.STATE_INITIALIZED
-                ) {
+                if (audio.state != AudioRecord.STATE_INITIALIZED) {
                     throw Exception("تعذر تشغيل الميكروفون")
                 }
 
-                recognizer = Recognizer(
-                    currentModel,
-                    RATE.toFloat()
-                )
-
-                recording = true
-                stopRequested.set(false)
+                recognizer = Recognizer(currentModel, RATE.toFloat())
 
                 audio.startRecording()
 
-                sendResult(
-                    callback,
-                    true,
-                    "اتكلم دلوقتي... قول ريلمي بوضوح"
-                )
-
                 val buffer = ShortArray(2048)
                 val recognizedParts = mutableListOf<String>()
-
                 val startTime = System.currentTimeMillis()
 
                 while (
                     !stopRequested.get() &&
-                    System.currentTimeMillis() - startTime < TEST_DURATION
+                    System.currentTimeMillis() - startTime < durationMs
                 ) {
-                    val count = audio.read(
-                        buffer,
-                        0,
-                        buffer.size
-                    )
+                    val count = audio.read(buffer, 0, buffer.size)
 
                     if (count > 0) {
-                        val finished = recognizer.acceptWaveForm(
-                            buffer,
-                            count
-                        )
+                        if (recognizer.acceptWaveForm(buffer, count)) {
+                            val part = JSONObject(recognizer.result)
+                                .optString("text", "")
 
-                        if (finished) {
-                            val json = JSONObject(
-                                recognizer.result
-                            )
-
-                            val text = json.optString("text", "")
-
-                            if (text.isNotBlank()) {
-                                recognizedParts.add(text)
-
-                                sendResult(
-                                    callback,
-                                    true,
-                                    "سمعت: $text"
-                                )
-                            }
-                        } else {
-                            val partial = JSONObject(
-                                recognizer.partialResult
-                            ).optString("partial", "")
-
-                            if (partial.isNotBlank()) {
-                                sendResult(
-                                    callback,
-                                    true,
-                                    "بسمعك: $partial"
-                                )
+                            if (part.isNotBlank()) {
+                                recognizedParts.add(part)
                             }
                         }
-
                     } else if (count < 0) {
-                        throw Exception(
-                            "حدث خطأ أثناء قراءة الميكروفون"
-                        )
+                        throw Exception("حدث خطأ أثناء قراءة الصوت")
                     }
                 }
 
-                val finalText = JSONObject(
-                    recognizer.finalResult
-                ).optString("text", "")
+                val lastPart = JSONObject(recognizer.finalResult)
+                    .optString("text", "")
 
-                if (finalText.isNotBlank()) {
-                    recognizedParts.add(finalText)
+                if (lastPart.isNotBlank()) {
+                    recognizedParts.add(lastPart)
                 }
 
-                val fullText = recognizedParts
-                    .distinct()
-                    .joinToString(" ")
-                    .trim()
+                val finalText = recognizedParts.joinToString(" ").trim()
 
-                if (fullText.isBlank()) {
-                    sendResult(
-                        callback,
-                        false,
-                        "لم أتعرف على كلام واضح. حاول مرة أخرى."
-                    )
-
-                } else if (containsWakeWord(fullText)) {
-                    sendResult(
-                        callback,
-                        true,
-                        "تم التعرف على كلمة ريلمي بنجاح.\nالنص: $fullText"
-                    )
-
+                if (finalText.isBlank()) {
+                    deliver(callback, false, "لم أسمع أمراً واضحاً")
                 } else {
-                    sendResult(
-                        callback,
-                        true,
-                        "تم التعرف على كلامك، لكن كلمة ريلمي لم تظهر.\nالنص: $fullText"
-                    )
+                    deliver(callback, true, finalText)
                 }
 
             } catch (e: Exception) {
-                sendResult(
+                deliver(
                     callback,
                     false,
-                    "خطأ أثناء التعرف: ${e.message}"
+                    "خطأ في التعرف على الكلام: ${e.message}"
                 )
-
             } finally {
-                recording = false
-
                 try {
                     if (
                         audio?.recordingState ==
@@ -355,6 +266,8 @@ object VoskWakeWord {
                     recognizer?.close()
                 } catch (_: Exception) {
                 }
+
+                listening.set(false)
             }
         }
     }
