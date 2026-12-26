@@ -10,8 +10,9 @@ import android.os.Handler
 import android.os.Looper
 import com.k2fsa.sherpa.onnx.SpeakerEmbeddingExtractor
 import com.k2fsa.sherpa.onnx.SpeakerEmbeddingExtractorConfig
-import java.io.File
 import kotlin.math.sqrt
+import java.io.File
+import java.util.Locale
 
 object VoicePrint {
 
@@ -22,57 +23,70 @@ object VoicePrint {
     private const val EMBEDDING_KEY = "owner_embedding"
     private const val SAMPLE_RATE = 16000
     private const val RECORD_SECONDS = 5
-
-    // قيمة تجريبية للاختبار وليست حدًا أمنيًا معتمدًا
     private const val MATCH_THRESHOLD = 0.65f
 
-    var extractor: SpeakerEmbeddingExtractor? = null
-        private set
+    @Volatile
+    private var extractor: SpeakerEmbeddingExtractor? = null
 
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    private fun report(
+        callback: (Boolean, String) -> Unit,
+        success: Boolean,
+        message: String
+    ) {
+        mainHandler.post {
+            callback(success, message)
+        }
+    }
 
     fun initializeFromUri(
         context: Context,
         uri: Uri,
         onResult: (Boolean, String) -> Unit
     ) {
-        val appContext = context.applicationContext
+        val app = context.applicationContext
 
         Thread {
             try {
-                val modelFile = File(appContext.filesDir, MODEL_NAME)
+                val modelFile = File(app.filesDir, MODEL_NAME)
 
-                appContext.contentResolver.openInputStream(uri)
-                    ?.use { source ->
-                        modelFile.outputStream().use { destination ->
-                            source.copyTo(destination)
-                        }
-                    } ?: throw Exception("تعذر فتح ملف النموذج")
+                app.contentResolver.openInputStream(uri)?.use { input ->
+                    modelFile.outputStream().use { output ->
+                        input.copyTo(output)
+                    }
+                } ?: throw Exception("تعذر فتح ملف النموذج")
 
                 if (!modelFile.exists() || modelFile.length() < 1_000_000) {
                     throw Exception("ملف النموذج غير مكتمل")
                 }
 
-                val newExtractor = SpeakerEmbeddingExtractor(
-                    assetManager = null,
-                    config = SpeakerEmbeddingExtractorConfig(
-                        model = modelFile.absolutePath,
-                        numThreads = 2,
-                        debug = false,
-                        provider = "cpu"
-                    )
+                val config = SpeakerEmbeddingExtractorConfig.builder()
+                    .setModel(modelFile.absolutePath)
+                    .setNumThreads(2)
+                    .setDebug(false)
+                    .setProvider("cpu")
+                    .build()
+
+                val newExtractor = SpeakerEmbeddingExtractor(config)
+
+                synchronized(this) {
+                    extractor?.release()
+                    extractor = newExtractor
+                }
+
+                report(
+                    onResult,
+                    true,
+                    "تم تجهيز نموذج بصمة الصوت بنجاح"
                 )
 
-                extractor = newExtractor
-
-                mainHandler.post {
-                    onResult(true, "تم تجهيز نموذج بصمة الصوت بنجاح")
-                }
-
             } catch (e: Exception) {
-                mainHandler.post {
-                    onResult(false, "فشل تجهيز النموذج: ${e.message}")
-                }
+                report(
+                    onResult,
+                    false,
+                    "فشل تجهيز النموذج: ${e.message}"
+                )
             }
         }.start()
     }
@@ -108,8 +122,8 @@ object VoicePrint {
 
         try {
             val buffer = ShortArray(1600)
-            recorder.startRecording()
 
+            recorder.startRecording()
             val startTime = System.currentTimeMillis()
 
             while (
@@ -123,25 +137,34 @@ object VoicePrint {
                         buffer[it] / 32768.0f
                     }
 
-                    stream.acceptWaveform(
-                        samples = samples,
-                        sampleRate = SAMPLE_RATE
-                    )
+                    stream.acceptWaveform(samples, SAMPLE_RATE)
+                } else if (count < 0) {
+                    throw Exception("حدث خطأ أثناء قراءة الميكروفون")
                 }
             }
 
-            recorder.stop()
             stream.inputFinished()
 
             if (!currentExtractor.isReady(stream)) {
                 throw Exception("العينة الصوتية غير كافية")
             }
 
-            return currentExtractor.compute(stream)
+            val embedding = currentExtractor.compute(stream)
+
+            if (embedding.isEmpty()) {
+                throw Exception("تعذر استخراج بصمة الصوت")
+            }
+
+            return embedding
 
         } finally {
             try {
-                recorder.stop()
+                if (
+                    recorder.recordingState ==
+                    AudioRecord.RECORDSTATE_RECORDING
+                ) {
+                    recorder.stop()
+                }
             } catch (_: Exception) {
             }
 
@@ -154,13 +177,13 @@ object VoicePrint {
         context: Context,
         onResult: (Boolean, String) -> Unit
     ) {
-        val appContext = context.applicationContext
+        val app = context.applicationContext
 
         Thread {
             try {
                 val embedding = recordEmbedding()
 
-                val saved = appContext.getSharedPreferences(
+                val saved = app.getSharedPreferences(
                     PREFS,
                     Context.MODE_PRIVATE
                 ).edit()
@@ -174,14 +197,18 @@ object VoicePrint {
                     throw Exception("تعذر حفظ البصمة")
                 }
 
-                mainHandler.post {
-                    onResult(true, "تم تسجيل بصمتك وحفظها بنجاح")
-                }
+                report(
+                    onResult,
+                    true,
+                    "تم تسجيل بصمتك وحفظها بنجاح"
+                )
 
             } catch (e: Exception) {
-                mainHandler.post {
-                    onResult(false, "فشل تسجيل البصمة: ${e.message}")
-                }
+                report(
+                    onResult,
+                    false,
+                    "فشل تسجيل البصمة: ${e.message}"
+                )
             }
         }.start()
     }
@@ -190,11 +217,11 @@ object VoicePrint {
         context: Context,
         onResult: (Boolean, String) -> Unit
     ) {
-        val appContext = context.applicationContext
+        val app = context.applicationContext
 
         Thread {
             try {
-                val savedText = appContext.getSharedPreferences(
+                val savedText = app.getSharedPreferences(
                     PREFS,
                     Context.MODE_PRIVATE
                 ).getString(EMBEDDING_KEY, null)
@@ -234,20 +261,20 @@ object VoicePrint {
                 val matched = similarity >= MATCH_THRESHOLD
 
                 val message = String.format(
-                    java.util.Locale.US,
+                    Locale.US,
                     "درجة تشابه الصوت: %.2f — %s",
                     similarity,
                     if (matched) "مطابقة مبدئية" else "الصوت غير مطابق"
                 )
 
-                mainHandler.post {
-                    onResult(matched, message)
-                }
+                report(onResult, matched, message)
 
             } catch (e: Exception) {
-                mainHandler.post {
-                    onResult(false, "فشل اختبار الصوت: ${e.message}")
-                }
+                report(
+                    onResult,
+                    false,
+                    "فشل اختبار الصوت: ${e.message}"
+                )
             }
         }.start()
     }
