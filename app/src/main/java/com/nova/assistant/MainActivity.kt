@@ -7,14 +7,16 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
-import android.speech.RecognizerIntent
-import android.speech.tts.TextToSpeech
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
 import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import android.speech.tts.TextToSpeech
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
@@ -25,26 +27,30 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private lateinit var statusText: TextView
     private var voice: TextToSpeech? = null
     private var voiceReady = false
-    private var requestedAction = "none"
+    private var assistantRunning = false
+
+    private val handler = Handler(Looper.getMainLooper())
 
     private val modelPicker =
         registerForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
             if (uri != null) {
-                statusText.text = "بجهز نموذج بصمة الصوت..."
+                statusText.text = "جاري تجهيز نموذج بصمة الصوت..."
 
-                VoicePrint.initializeFromUri(this, uri) { success: Boolean, message: String ->
+                VoicePrint.initializeFromUri(this, uri) { success, message ->
                     showResult(success, message)
-                    if (success) speak("تمام، جهزت نموذج بصمة الصوت.")
+                    if (success) speak("تم تجهيز نموذج بصمة الصوت.")
                 }
             }
         }
 
     private val voskFolderPicker =
-        registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
+        registerForActivityResult(
+            ActivityResultContracts.OpenDocumentTree()
+        ) { uri: Uri? ->
             if (uri != null) {
-                statusText.text = "جاري استيراد نموذج Vosk العربي..."
+                statusText.text = "جاري استيراد نموذج التعرف العربي..."
 
-                VoskWakeWord.importModel(this, uri) { success: Boolean, message: String ->
+                VoskWakeWord.importModel(this, uri) { success, message ->
                     showResult(success, message)
                     speak(message)
                 }
@@ -54,46 +60,12 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private val permissionLauncher =
         registerForActivityResult(
             ActivityResultContracts.RequestPermission()
-        ) { granted: Boolean ->
+        ) { granted ->
             if (granted) {
-                performVoiceAction(requestedAction)
+                startAssistantAfterPermission()
             } else {
-                statusText.text = "لازم تسمحلي أستخدم الميكروفون."
-                speak("محتاجة إذن الميكروفون عشان أسمعك.")
-            }
-            requestedAction = "none"
-        }
-
-    private val speechLauncher =
-        registerForActivityResult(
-            ActivityResultContracts.StartActivityForResult()
-        ) { result ->
-            if (result.resultCode == Activity.RESULT_OK) {
-                val words = result.data
-                    ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
-                    ?.firstOrNull()
-
-                if (!words.isNullOrBlank()) {
-                    statusText.text = "إنت قلت: $words"
-                    respondToUser(words)
-                } else {
-                    statusText.text = "مسمعتش كلام واضح."
-                    speak("معلش، مسمعتش كويس. ممكن تقول تاني؟")
-                }
-            } else {
-                statusText.text = "الاستماع انتهى."
-                speak("أنا معاكي، لما تحب تتكلم اضغط تشغيل نوفا.")
-            }
-        }
-
-    private val voskPermissionLauncher =
-        registerForActivityResult(
-            ActivityResultContracts.RequestPermission()
-        ) { granted: Boolean ->
-            if (granted) {
-                testVosk()
-            } else {
-                statusText.text = "لازم تسمح لنوفا باستخدام الميكروفون."
+                statusText.text = "لازم تسمح باستخدام الميكروفون."
+                speak("محتاجة إذن الميكروفون.")
             }
         }
 
@@ -121,7 +93,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             setPadding(8, 20, 8, 20)
         }
 
-        val chooseModelButton = Button(this).apply {
+        val chooseVoiceModel = Button(this).apply {
             text = "اختيار ملف بصمة الصوت"
             setOnClickListener {
                 modelPicker.launch("*/*")
@@ -131,21 +103,38 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         val registerButton = Button(this).apply {
             text = "تسجيل بصمتي"
             setOnClickListener {
-                requestVoiceAction("register")
+                if (hasMicrophonePermission()) {
+                    VoicePrint.registerOwner(this@MainActivity) { success, message ->
+                        showResult(success, message)
+                        speak(message)
+                    }
+                } else {
+                    permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                }
             }
         }
 
         val verifyButton = Button(this).apply {
             text = "اختبار بصمتي الصوتية"
             setOnClickListener {
-                requestVoiceAction("verify")
+                if (!hasMicrophonePermission()) {
+                    permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                } else {
+                    checkVoiceIdentity(false)
+                }
             }
         }
 
         val startButton = Button(this).apply {
             text = "تشغيل نوفا"
             setOnClickListener {
-                requestVoiceAction("start")
+                if (assistantRunning) {
+                    stopAssistant()
+                } else if (!hasMicrophonePermission()) {
+                    permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                } else {
+                    checkVoiceIdentity(true)
+                }
             }
         }
 
@@ -156,37 +145,15 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             }
         }
 
-        val testVoskButton = Button(this).apply {
-            text = "اختبار كلمة ريلمي"
-            setOnClickListener {
-                if (!VoskWakeWord.isReady()) {
-                    statusText.text = "استورد نموذج Vosk العربي الأول."
-                    speak("استورد نموذج التعرف العربي الأول.")
-                } else if (
-                    ContextCompat.checkSelfPermission(
-                        this@MainActivity,
-                        Manifest.permission.RECORD_AUDIO
-                    ) == PackageManager.PERMISSION_GRANTED
-                ) {
-                    testVosk()
-                } else {
-                    voskPermissionLauncher.launch(
-                        Manifest.permission.RECORD_AUDIO
-                    )
-                }
-            }
-        }
-
         layout.addView(title)
         layout.addView(statusText)
 
         listOf(
-            chooseModelButton,
+            chooseVoiceModel,
             registerButton,
             verifyButton,
             startButton,
-            chooseVoskButton,
-            testVoskButton
+            chooseVoskButton
         ).forEach { button ->
             layout.addView(
                 button,
@@ -194,7 +161,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
                 ).apply {
-                    bottomMargin = 7
+                    bottomMargin = 8
                 }
             )
         }
@@ -202,37 +169,211 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         setContentView(layout)
     }
 
-    private fun testVosk() {
-        statusText.text = "استعد... هسمعك لمدة 7 ثواني."
+    private fun hasMicrophonePermission(): Boolean {
+        return ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+    }
 
-        VoskWakeWord.recognizeTest(this) { success: Boolean, message: String ->
-            statusText.text = message
+    private fun startAssistantAfterPermission() {
+        if (!VoicePrint.hasOwnerVoice(this)) {
+            statusText.text = "سجل بصمتك الصوتية الأول."
+            speak("لازم تسجل بصمتك الأول.")
+            return
+        }
 
-            if (message.contains("تم التعرف على كلمة ريلمي")) {
-                speak("أيوه، سمعت كلمة ريلمي.")
+        checkVoiceIdentity(true)
+    }
+
+    private fun checkVoiceIdentity(startAfterMatch: Boolean) {
+        statusText.text = "بتأكد من بصمتك الصوتية..."
+        speak("ثواني، بتأكد من صوتك.")
+
+        VoicePrint.verifyOwner(this) { matched, message ->
+            showResult(matched, message)
+
+            if (matched && startAfterMatch) {
+                prepareAssistant()
+            } else if (!matched) {
+                speak("الصوت مش مطابق.")
+            } else {
+                speak(message)
             }
         }
     }
 
-    override fun onInit(status: Int) {
-        if (status == TextToSpeech.SUCCESS) {
-            val result = voice?.setLanguage(Locale("ar", "EG"))
+    private fun prepareAssistant() {
+        statusText.text = "بجهز نوفا للتعرف على أوامرك..."
 
-            voiceReady =
-                result != TextToSpeech.LANG_MISSING_DATA &&
-                result != TextToSpeech.LANG_NOT_SUPPORTED
-
-            voice?.setSpeechRate(0.88f)
-            voice?.setPitch(1.08f)
-
-            if (voiceReady) {
-                speak("أهلاً بيك، أنا نوفا.")
-            } else {
-                statusText.text = "الصوت العربي مش متاح في إعدادات الموبايل."
+        VoskWakeWord.loadSavedModel(this) { success, message ->
+            if (!success) {
+                statusText.text = message
+                speak("لازم تستورد نموذج التعرف العربي الأول.")
+                return@loadSavedModel
             }
-        } else {
-            statusText.text = "مش قادرة أشغل الصوت دلوقتي."
+
+            assistantRunning = true
+            statusText.text = "نوفا جاهزة. اتفضل قول الأمر."
+            speak("أيوه، اتفضل. أنا سامعاك.")
+
+            listenForNextCommand()
         }
+    }
+
+    private fun listenForNextCommand() {
+        if (!assistantRunning || isFinishing) return
+
+        statusText.text = "نوفا سامعاك... قول الأمر."
+
+        VoskWakeWord.listenForCommand(
+            this,
+            6500L
+        ) { success, result ->
+
+            if (!assistantRunning) return@listenForCommand
+
+            if (success) {
+                statusText.text = "سمعت: $result"
+                executeCommand(result)
+            } else {
+                statusText.text = "$result\nهسمعك تاني."
+            }
+
+            if (assistantRunning) {
+                handler.postDelayed({
+                    listenForNextCommand()
+                }, 900)
+            }
+        }
+    }
+
+    private fun executeCommand(rawCommand: String) {
+        val command = normalize(rawCommand)
+
+        when {
+            containsAny(command, "افتح واتساب", "شغل واتساب") ->
+                openApp("com.whatsapp", "واتساب")
+
+            containsAny(command, "افتح الكاميرا", "شغل الكاميرا") ->
+                openCamera()
+
+            containsAny(command, "افتح يوتيوب", "شغل يوتيوب") ->
+                openApp("com.google.android.youtube", "يوتيوب")
+
+            containsAny(command, "افتح فيسبوك", "شغل فيسبوك") ->
+                openApp("com.facebook.katana", "فيسبوك")
+
+            containsAny(command, "افتح كروم", "شغل كروم") ->
+                openApp("com.android.chrome", "كروم")
+
+            containsAny(command, "افتح الاعدادات", "افتح الضبط") ->
+                openSettings()
+
+            containsAny(command, "الشاشه الرئيسيه", "الرئيسيه", "روح للرئيسيه") ->
+                goHome()
+
+            containsAny(command, "رجوع", "ارجع", "عوده") ->
+                goBack()
+
+            containsAny(command, "اقفل نوفا", "ايقاف نوفا", "اسكتي") -> {
+                speak("حاضر، هوقف الاستماع.")
+                stopAssistant()
+                return
+            }
+
+            else -> {
+                statusText.text =
+                    "الأمر ده لسه مش موجود عندي: $rawCommand"
+                speak("الأمر ده لسه مش بعرف أنفذه.")
+            }
+        }
+    }
+
+    private fun normalize(value: String): String {
+        return value.lowercase(Locale("ar", "EG"))
+            .replace("أ", "ا")
+            .replace("إ", "ا")
+            .replace("آ", "ا")
+            .replace("ى", "ي")
+            .replace("ة", "ه")
+            .replace("ـ", "")
+            .replace(Regex("[ًٌٍَُِّْ]"), "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+    }
+
+    private fun containsAny(text: String, vararg phrases: String): Boolean {
+        return phrases.any { text.contains(normalize(it)) }
+    }
+
+    private fun openApp(packageName: String, appName: String) {
+        try {
+            val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
+
+            if (launchIntent == null) {
+                speak("مش لاقية تطبيق $appName على الموبايل.")
+                statusText.text = "التطبيق غير موجود: $appName"
+                return
+            }
+
+            speak("حاضر، بفتح $appName.")
+            launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(launchIntent)
+
+        } catch (e: Exception) {
+            statusText.text = "تعذر فتح $appName: ${e.message}"
+            speak("مش قادرة أفتح التطبيق.")
+        }
+    }
+
+    private fun openCamera() {
+        try {
+            val intent = Intent("android.media.action.IMAGE_CAPTURE")
+            if (intent.resolveActivity(packageManager) != null) {
+                speak("حاضر، بفتح الكاميرا.")
+                startActivity(intent)
+            } else {
+                speak("الكاميرا مش متاحة.")
+            }
+        } catch (e: Exception) {
+            speak("تعذر فتح الكاميرا.")
+        }
+    }
+
+    private fun openSettings() {
+        try {
+            speak("حاضر، بفتح الإعدادات.")
+            startActivity(Intent(Settings.ACTION_SETTINGS))
+        } catch (e: Exception) {
+            speak("تعذر فتح الإعدادات.")
+        }
+    }
+
+    private fun goHome() {
+        speak("حاضر.")
+        val intent = Intent(Intent.ACTION_MAIN).apply {
+            addCategory(Intent.CATEGORY_HOME)
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+        }
+        startActivity(intent)
+    }
+
+    private fun goBack() {
+        speak("حاضر.")
+        onBackPressedDispatcher.onBackPressed()
+    }
+
+    private fun stopAssistant() {
+        assistantRunning = false
+        VoskWakeWord.stopListening()
+        handler.removeCallbacksAndMessages(null)
+        statusText.text = "نوفا توقفت. اضغط تشغيل نوفا للبدء."
+    }
+
+    private fun showResult(success: Boolean, message: String) {
+        statusText.text = message
+        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
     }
 
     private fun speak(text: String) {
@@ -246,144 +387,32 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
     }
 
-    private fun requestVoiceAction(action: String) {
-        if (
-            action != "register" &&
-            !VoicePrint.hasOwnerVoice(this)
-        ) {
-            statusText.text = "سجل بصمتك الصوتية الأول."
-            speak("لازم تسجل بصمتك الأول.")
-            return
-        }
+    override fun onInit(status: Int) {
+        if (status == TextToSpeech.SUCCESS) {
+            val result = voice?.setLanguage(Locale("ar", "EG"))
 
-        if (
-            ContextCompat.checkSelfPermission(
-                this,
-                Manifest.permission.RECORD_AUDIO
-            ) == PackageManager.PERMISSION_GRANTED
-        ) {
-            performVoiceAction(action)
-        } else {
-            requestedAction = action
-            permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-        }
-    }
+            voiceReady =
+                result != TextToSpeech.LANG_MISSING_DATA &&
+                result != TextToSpeech.LANG_NOT_SUPPORTED
 
-    private fun performVoiceAction(action: String) {
-        when (action) {
-            "register" -> {
-                statusText.text = "اتكلم لمدة خمس ثواني عشان أسجل بصمتك."
-                speak("اتكلم دلوقتي لمدة خمس ثواني.")
+            voice?.setSpeechRate(0.9f)
+            voice?.setPitch(1.05f)
 
-                VoicePrint.registerOwner(this) { success: Boolean, message: String ->
-                    showResult(success, message)
-                    speak(message)
-                }
-            }
-
-            "verify" -> checkVoiceIdentity(false)
-            "start" -> checkVoiceIdentity(true)
-        }
-    }
-
-    private fun checkVoiceIdentity(startAfterMatch: Boolean) {
-        statusText.text = "بتأكد إن ده صوتك... اتكلم لمدة خمس ثواني."
-        speak("ثواني، بتأكد من صوتك.")
-
-        VoicePrint.verifyOwner(this) { matched: Boolean, message: String ->
-            showResult(matched, message)
-
-            if (matched && startAfterMatch) {
-                speak("أهلاً بيك، اتفضل أنا سامعاك.")
-                statusText.postDelayed({
-                    startSpeechRecognition()
-                }, 1200)
-            } else if (!matched) {
-                statusText.text = "$message\nمش هقدر أشغل نوفا."
-                speak("آسفة، الصوت مش مطابق.")
-            } else {
-                speak(message)
+            if (!voiceReady) {
+                statusText.text = "الصوت العربي غير متاح على الجهاز."
             }
         }
-    }
-
-    private fun startSpeechRecognition() {
-        statusText.text = "أنا سامعاك، اتكلم براحتك."
-
-        val intent = Intent(
-            RecognizerIntent.ACTION_RECOGNIZE_SPEECH
-        ).apply {
-            putExtra(
-                RecognizerIntent.EXTRA_LANGUAGE_MODEL,
-                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
-            )
-            putExtra(
-                RecognizerIntent.EXTRA_LANGUAGE,
-                "ar-EG"
-            )
-            putExtra(
-                RecognizerIntent.EXTRA_PROMPT,
-                "اتكلم يا صاحبي..."
-            )
-        }
-
-        try {
-            speechLauncher.launch(intent)
-        } catch (e: Exception) {
-            statusText.text = "خدمة التعرف على الكلام مش متاحة."
-            speak("مش قادرة أسمعك دلوقتي.")
-        }
-    }
-
-    private fun respondToUser(words: String) {
-        val text = words.lowercase(Locale("ar", "EG"))
-
-        val reply = when {
-            text.contains("السلام عليكم") ->
-                "وعليكم السلام ورحمة الله، أهلاً بيك."
-
-            text.contains("صباح الخير") ->
-                "صباح الفل والياسمين."
-
-            text.contains("مساء الخير") ->
-                "مساء النور، نورتني."
-
-            text.contains("اسمك") ->
-                "أنا نوفا، مساعدتك الشخصية."
-
-            text.contains("عاملة ايه") ||
-            text.contains("عامله ايه") ||
-            text.contains("عاملة إيه") ->
-                "الحمد لله كويسة، إنت أخبارك إيه؟"
-
-            text.contains("شكرا") ||
-            text.contains("شكراً") ->
-                "العفو، أنا تحت أمرك."
-
-            text.contains("بحبك") ->
-                "وأنا مبسوطة إني بساعدك."
-
-            text.contains("اقفلي") ||
-            text.contains("اسكتي") ->
-                "حاضر، لما تحتاجني ناديني."
-
-            else ->
-                "سمعتك بتقول: $words. لسه بتعلم أفهم طلباتك، واحدة واحدة هنتطور سوا."
-        }
-
-        statusText.text = reply
-        speak(reply)
-    }
-
-    private fun showResult(success: Boolean, message: String) {
-        statusText.text = message
-        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
     }
 
     override fun onDestroy() {
+        assistantRunning = false
+        handler.removeCallbacksAndMessages(null)
+        VoskWakeWord.stopListening()
+
         voice?.stop()
         voice?.shutdown()
         voice = null
+
         super.onDestroy()
     }
 }
