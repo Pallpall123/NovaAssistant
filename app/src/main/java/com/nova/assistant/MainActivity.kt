@@ -30,11 +30,23 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private val modelPicker =
         registerForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
             if (uri != null) {
-                statusText.text = "استنى شوية، بجهز نموذج الصوت..."
+                statusText.text = "بجهز نموذج بصمة الصوت..."
 
                 VoicePrint.initializeFromUri(this, uri) { success, message ->
                     showResult(success, message)
                     if (success) speak("تمام، جهزت نموذج بصمة الصوت.")
+                }
+            }
+        }
+
+    private val voskFolderPicker =
+        registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
+            if (uri != null) {
+                statusText.text = "جاري استيراد نموذج Vosk العربي... العملية ممكن تاخد شوية."
+
+                VoskWakeWord.importModel(this, uri) { success, message ->
+                    showResult(success, message)
+                    speak(message)
                 }
             }
         }
@@ -74,6 +86,17 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             }
         }
 
+    private val voskPermissionLauncher =
+        registerForActivityResult(
+            ActivityResultContracts.RequestPermission()
+        ) { granted ->
+            if (granted) {
+                testVosk()
+            } else {
+                statusText.text = "لازم تسمح لنوفا باستخدام الميكروفون."
+            }
+        }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -82,7 +105,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            setPadding(32, 40, 32, 40)
+            setPadding(32, 30, 32, 30)
         }
 
         val title = TextView(this).apply {
@@ -92,10 +115,10 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
 
         statusText = TextView(this).apply {
-            text = "أهلاً بيك، أنا نوفا. عامِل إيه؟"
+            text = "أهلاً بيك، أنا نوفا."
             textSize = 18f
             gravity = Gravity.CENTER
-            setPadding(8, 25, 8, 25)
+            setPadding(8, 20, 8, 20)
         }
 
         val chooseModelButton = Button(this).apply {
@@ -126,6 +149,36 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             }
         }
 
+        val chooseVoskButton = Button(this).apply {
+            text = "استيراد نموذج التعرف العربي"
+            setOnClickListener {
+                voskFolderPicker.launch(null)
+            }
+        }
+
+        val testVoskButton = Button(this).apply {
+            text = "اختبار كلمة ريلمي"
+            setOnClickListener {
+                if (VoskWakeWord.isReady()) {
+                    if (
+                        ContextCompat.checkSelfPermission(
+                            this@MainActivity,
+                            Manifest.permission.RECORD_AUDIO
+                        ) == PackageManager.PERMISSION_GRANTED
+                    ) {
+                        testVosk()
+                    } else {
+                        voskPermissionLauncher.launch(
+                            Manifest.permission.RECORD_AUDIO
+                        )
+                    }
+                } else {
+                    statusText.text = "استورد نموذج Vosk العربي الأول."
+                    speak("استورد نموذج التعرف العربي الأول.")
+                }
+            }
+        }
+
         layout.addView(title)
         layout.addView(statusText)
 
@@ -133,7 +186,9 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             chooseModelButton,
             registerButton,
             verifyButton,
-            startButton
+            startButton,
+            chooseVoskButton,
+            testVoskButton
         ).forEach { button ->
             layout.addView(
                 button,
@@ -141,7 +196,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
                 ).apply {
-                    bottomMargin = 8
+                    bottomMargin = 7
                 }
             )
         }
@@ -149,9 +204,21 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         setContentView(layout)
     }
 
+    private fun testVosk() {
+        statusText.text = "استعد... هسمعك لمدة 7 ثواني."
+
+        VoskWakeWord.recognizeTest(this) { success, message ->
+            statusText.text = message
+            if (message.contains("تم التعرف على كلمة ريلمي")) {
+                speak("أيوه، سمعت كلمة ريلمي.")
+            }
+        }
+    }
+
     override fun onInit(status: Int) {
         if (status == TextToSpeech.SUCCESS) {
             val result = voice?.setLanguage(Locale("ar", "EG"))
+
             voiceReady =
                 result != TextToSpeech.LANG_MISSING_DATA &&
                 result != TextToSpeech.LANG_NOT_SUPPORTED
@@ -181,7 +248,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun requestVoiceAction(action: String) {
-        if (action != "register" &&
+        if (
+            action != "register" &&
             !VoicePrint.hasOwnerVoice(this)
         ) {
             statusText.text = "سجل بصمتك الصوتية الأول."
@@ -189,7 +257,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             return
         }
 
-        if (ContextCompat.checkSelfPermission(
+        if (
+            ContextCompat.checkSelfPermission(
                 this,
                 Manifest.permission.RECORD_AUDIO
             ) == PackageManager.PERMISSION_GRANTED
@@ -206,6 +275,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             "register" -> {
                 statusText.text = "اتكلم لمدة خمس ثواني عشان أسجل بصمتك."
                 speak("اتكلم دلوقتي لمدة خمس ثواني.")
+
                 VoicePrint.registerOwner(this) { success, message ->
                     showResult(success, message)
                     speak(message)
