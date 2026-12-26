@@ -32,7 +32,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             if (uri != null) {
                 statusText.text = "بجهز نموذج بصمة الصوت..."
 
-                VoicePrint.initializeFromUri(this, uri) { success, message ->
+                VoicePrint.initializeFromUri(this, uri) { success: Boolean, message: String ->
                     showResult(success, message)
                     if (success) speak("تمام، جهزت نموذج بصمة الصوت.")
                 }
@@ -42,9 +42,9 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private val voskFolderPicker =
         registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
             if (uri != null) {
-                statusText.text = "جاري استيراد نموذج Vosk العربي... العملية ممكن تاخد شوية."
+                statusText.text = "جاري استيراد نموذج Vosk العربي..."
 
-                VoskWakeWord.importModel(this, uri) { success, message ->
+                VoskWakeWord.importModel(this, uri) { success: Boolean, message: String ->
                     showResult(success, message)
                     speak(message)
                 }
@@ -54,7 +54,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private val permissionLauncher =
         registerForActivityResult(
             ActivityResultContracts.RequestPermission()
-        ) { granted ->
+        ) { granted: Boolean ->
             if (granted) {
                 performVoiceAction(requestedAction)
             } else {
@@ -89,7 +89,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private val voskPermissionLauncher =
         registerForActivityResult(
             ActivityResultContracts.RequestPermission()
-        ) { granted ->
+        ) { granted: Boolean ->
             if (granted) {
                 testVosk()
             } else {
@@ -159,22 +159,20 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         val testVoskButton = Button(this).apply {
             text = "اختبار كلمة ريلمي"
             setOnClickListener {
-                if (VoskWakeWord.isReady()) {
-                    if (
-                        ContextCompat.checkSelfPermission(
-                            this@MainActivity,
-                            Manifest.permission.RECORD_AUDIO
-                        ) == PackageManager.PERMISSION_GRANTED
-                    ) {
-                        testVosk()
-                    } else {
-                        voskPermissionLauncher.launch(
-                            Manifest.permission.RECORD_AUDIO
-                        )
-                    }
-                } else {
+                if (!VoskWakeWord.isReady()) {
                     statusText.text = "استورد نموذج Vosk العربي الأول."
                     speak("استورد نموذج التعرف العربي الأول.")
+                } else if (
+                    ContextCompat.checkSelfPermission(
+                        this@MainActivity,
+                        Manifest.permission.RECORD_AUDIO
+                    ) == PackageManager.PERMISSION_GRANTED
+                ) {
+                    testVosk()
+                } else {
+                    voskPermissionLauncher.launch(
+                        Manifest.permission.RECORD_AUDIO
+                    )
                 }
             }
         }
@@ -207,8 +205,9 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private fun testVosk() {
         statusText.text = "استعد... هسمعك لمدة 7 ثواني."
 
-        VoskWakeWord.recognizeTest(this) { success, message ->
+        VoskWakeWord.recognizeTest(this) { success: Boolean, message: String ->
             statusText.text = message
+
             if (message.contains("تم التعرف على كلمة ريلمي")) {
                 speak("أيوه، سمعت كلمة ريلمي.")
             }
@@ -276,14 +275,13 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 statusText.text = "اتكلم لمدة خمس ثواني عشان أسجل بصمتك."
                 speak("اتكلم دلوقتي لمدة خمس ثواني.")
 
-                VoicePrint.registerOwner(this) { success, message ->
+                VoicePrint.registerOwner(this) { success: Boolean, message: String ->
                     showResult(success, message)
                     speak(message)
                 }
             }
 
             "verify" -> checkVoiceIdentity(false)
-
             "start" -> checkVoiceIdentity(true)
         }
     }
@@ -292,7 +290,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         statusText.text = "بتأكد إن ده صوتك... اتكلم لمدة خمس ثواني."
         speak("ثواني، بتأكد من صوتك.")
 
-        VoicePrint.verifyOwner(this) { matched, message ->
+        VoicePrint.verifyOwner(this) { matched: Boolean, message: String ->
             showResult(matched, message)
 
             if (matched && startAfterMatch) {
