@@ -34,7 +34,9 @@ class NovaBackgroundService : Service(), TextToSpeech.OnInitListener {
     @Volatile
     private var ttsReady = false
 
-    private var modelReady = false
+    private var voiceModelReady = false
+    private var recognitionModelReady = false
+    private var startupMessageSent = false
 
     override fun onCreate() {
         super.onCreate()
@@ -55,7 +57,6 @@ class NovaBackgroundService : Service(), TextToSpeech.OnInitListener {
         }
 
         if (active.compareAndSet(false, true)) {
-
             try {
                 val notification = buildNotification()
 
@@ -66,13 +67,10 @@ class NovaBackgroundService : Service(), TextToSpeech.OnInitListener {
                         android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
                     )
                 } else {
-                    startForeground(
-                        NOTIFICATION_ID,
-                        notification
-                    )
+                    startForeground(NOTIFICATION_ID, notification)
                 }
 
-                loadModelAndListen()
+                loadModels()
 
             } catch (e: Exception) {
                 stopNova()
@@ -84,7 +82,6 @@ class NovaBackgroundService : Service(), TextToSpeech.OnInitListener {
 
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-
             val channel = NotificationChannel(
                 CHANNEL_ID,
                 "تشغيل نوفا في الخلفية",
@@ -97,7 +94,6 @@ class NovaBackgroundService : Service(), TextToSpeech.OnInitListener {
     }
 
     private fun buildNotification(): Notification {
-
         val openIntent = Intent(this, MainActivity::class.java)
 
         val pending = PendingIntent.getActivity(
@@ -118,34 +114,62 @@ class NovaBackgroundService : Service(), TextToSpeech.OnInitListener {
             .build()
     }
 
-    private fun loadModelAndListen() {
+    // تجهيز النموذجين قبل بدء الاستماع
+    private fun loadModels() {
+
+        if (!active.get()) return
+
+        VoicePrint.loadSavedModel(this) { success, message ->
+
+            if (!active.get()) return@loadSavedModel
+
+            if (!success) {
+                say("مش قادرة أحمل نموذج بصمة الصوت. افتح نوفا واختار النموذج من جديد.")
+                stopNova()
+                return@loadSavedModel
+            }
+
+            voiceModelReady = true
+
+            loadRecognitionModel()
+        }
+    }
+
+    private fun loadRecognitionModel() {
+
+        if (!active.get()) return
 
         VoskWakeWord.loadSavedModel(this) { success, message ->
 
             if (!active.get()) return@loadSavedModel
 
-            if (success) {
-
-                modelReady = true
-
-                if (ttsReady) {
-                    say("نوفا شغالة. قولي سامعني لما تحتاجني.")
-                }
-
-                listenForWakeWord()
-
-            } else {
-
+            if (!success) {
                 say("مش قادرة أجهز نموذج التعرف على الكلام.")
-
                 stopNova()
+                return@loadSavedModel
+            }
+
+            recognitionModelReady = true
+
+            if (voiceModelReady && recognitionModelReady) {
+                announceReady()
+                listenForWakeWord()
             }
         }
     }
 
+    private fun announceReady() {
+
+        if (!active.get() || startupMessageSent) return
+
+        startupMessageSent = true
+
+        say("نوفا شغالة. قولي سامعني لما تحتاجني.")
+    }
+
     private fun listenForWakeWord() {
 
-        if (!active.get()) return
+        if (!active.get() || !recognitionModelReady) return
 
         VoskWakeWord.listenForCommand(
             this,
@@ -155,12 +179,8 @@ class NovaBackgroundService : Service(), TextToSpeech.OnInitListener {
             if (!active.get()) return@listenForCommand
 
             if (success && normalize(text).contains("سامعني")) {
-
-                // لا تتكلم قبل اختبار البصمة
                 verifyOwnerThenCommand()
-
             } else {
-
                 handler.postDelayed({
                     listenForWakeWord()
                 }, 250)
@@ -180,7 +200,6 @@ class NovaBackgroundService : Service(), TextToSpeech.OnInitListener {
 
                 say("أيوه، اتفضل قول أمرك.")
 
-                // ندي وقت لصوت نوفا يخلص قبل تسجيل الأمر
                 handler.postDelayed({
                     listenForCommand()
                 }, 2200)
@@ -208,11 +227,8 @@ class NovaBackgroundService : Service(), TextToSpeech.OnInitListener {
             if (!active.get()) return@listenForCommand
 
             if (success && text.isNotBlank()) {
-
                 executeCommand(text)
-
             } else {
-
                 say("مسمعتش الأمر. ناديني بسامعني تاني.")
             }
 
@@ -244,16 +260,11 @@ class NovaBackgroundService : Service(), TextToSpeech.OnInitListener {
                 openApp("com.android.chrome", "كروم")
 
             has(command, "افتح الاعدادات", "افتح الضبط") -> {
-
                 say("حاضر، بفتح الإعدادات.")
-
-                launch(
-                    Intent(android.provider.Settings.ACTION_SETTINGS)
-                )
+                launch(Intent(android.provider.Settings.ACTION_SETTINGS))
             }
 
             has(command, "الشاشه الرئيسيه", "الرئيسيه") -> {
-
                 val intent = Intent(Intent.ACTION_MAIN)
                     .addCategory(Intent.CATEGORY_HOME)
 
@@ -261,7 +272,6 @@ class NovaBackgroundService : Service(), TextToSpeech.OnInitListener {
             }
 
             has(command, "اقفل نوفا", "ايقاف نوفا", "اسكتي") -> {
-
                 say("حاضر، هوقف نفسي.")
 
                 handler.postDelayed({
@@ -271,10 +281,7 @@ class NovaBackgroundService : Service(), TextToSpeech.OnInitListener {
                 return
             }
 
-            else -> {
-
-                say("لسه مش بعرف أنفذ الأمر ده.")
-            }
+            else -> say("لسه مش بعرف أنفذ الأمر ده.")
         }
     }
 
@@ -283,19 +290,14 @@ class NovaBackgroundService : Service(), TextToSpeech.OnInitListener {
         val intent = packageManager.getLaunchIntentForPackage(pkg)
 
         if (intent == null) {
-
             say("مش لاقية تطبيق $name.")
-
         } else {
-
             say("حاضر، بفتح $name.")
-
             launch(intent)
         }
     }
 
     private fun openCamera() {
-
         say("حاضر، بفتح الكاميرا.")
 
         launch(
@@ -304,21 +306,16 @@ class NovaBackgroundService : Service(), TextToSpeech.OnInitListener {
     }
 
     private fun launch(intent: Intent) {
-
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
         try {
-
             startActivity(intent)
-
         } catch (_: Exception) {
-
             say("مش قادرة أفتح التطبيق.")
         }
     }
 
     private fun normalize(value: String): String {
-
         return value.lowercase(Locale("ar", "EG"))
             .replace("أ", "ا")
             .replace("إ", "ا")
@@ -330,16 +327,13 @@ class NovaBackgroundService : Service(), TextToSpeech.OnInitListener {
     }
 
     private fun has(text: String, vararg phrases: String): Boolean {
-
         return phrases.any {
             text.contains(normalize(it))
         }
     }
 
     private fun say(text: String) {
-
         if (ttsReady && active.get()) {
-
             tts?.speak(
                 text,
                 TextToSpeech.QUEUE_FLUSH,
@@ -353,9 +347,7 @@ class NovaBackgroundService : Service(), TextToSpeech.OnInitListener {
 
         if (status == TextToSpeech.SUCCESS) {
 
-            val result = tts?.setLanguage(
-                Locale("ar", "EG")
-            )
+            val result = tts?.setLanguage(Locale("ar", "EG"))
 
             ttsReady =
                 result != TextToSpeech.LANG_MISSING_DATA &&
@@ -364,8 +356,12 @@ class NovaBackgroundService : Service(), TextToSpeech.OnInitListener {
             tts?.setSpeechRate(0.9f)
             tts?.setPitch(1.05f)
 
-            if (ttsReady && modelReady && active.get()) {
-                say("نوفا شغالة. قولي سامعني لما تحتاجني.")
+            if (
+                ttsReady &&
+                voiceModelReady &&
+                recognitionModelReady
+            ) {
+                announceReady()
             }
         }
     }
