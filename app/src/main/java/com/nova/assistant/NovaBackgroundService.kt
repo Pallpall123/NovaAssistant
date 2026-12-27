@@ -21,61 +21,93 @@ class NovaBackgroundService : Service(), TextToSpeech.OnInitListener {
     companion object {
         const val ACTION_START = "com.nova.assistant.START_BACKGROUND"
         const val ACTION_STOP = "com.nova.assistant.STOP_BACKGROUND"
+
         private const val CHANNEL_ID = "nova_background"
         private const val NOTIFICATION_ID = 7301
     }
 
     private val handler = Handler(Looper.getMainLooper())
     private val active = AtomicBoolean(false)
+
     private var tts: TextToSpeech? = null
-    @Volatile private var ttsReady = false
+
+    @Volatile
+    private var ttsReady = false
+
+    private var modelReady = false
 
     override fun onCreate() {
         super.onCreate()
+
         tts = TextToSpeech(this, this)
         createNotificationChannel()
     }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    override fun onStartCommand(
+        intent: Intent?,
+        flags: Int,
+        startId: Int
+    ): Int {
+
         if (intent?.action == ACTION_STOP) {
             stopNova()
             return START_NOT_STICKY
         }
 
         if (active.compareAndSet(false, true)) {
-            val notification = buildNotification()
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                startForeground(
-                    NOTIFICATION_ID,
-                    notification,
-                    android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-                )
-            } else {
-                startForeground(NOTIFICATION_ID, notification)
+
+            try {
+                val notification = buildNotification()
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    startForeground(
+                        NOTIFICATION_ID,
+                        notification,
+                        android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                    )
+                } else {
+                    startForeground(
+                        NOTIFICATION_ID,
+                        notification
+                    )
+                }
+
+                loadModelAndListen()
+
+            } catch (e: Exception) {
+                stopNova()
             }
-            loadModelAndListen()
         }
-        return START_STICKY
+
+        return START_NOT_STICKY
     }
 
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+
             val channel = NotificationChannel(
                 CHANNEL_ID,
                 "تشغيل نوفا في الخلفية",
                 NotificationManager.IMPORTANCE_LOW
             )
+
             getSystemService(NotificationManager::class.java)
                 .createNotificationChannel(channel)
         }
     }
 
     private fun buildNotification(): Notification {
+
         val openIntent = Intent(this, MainActivity::class.java)
+
         val pending = PendingIntent.getActivity(
-            this, 0, openIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            this,
+            0,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or
+                PendingIntent.FLAG_IMMUTABLE
         )
+
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentTitle("نوفا شغالة في الخلفية")
@@ -87,66 +119,115 @@ class NovaBackgroundService : Service(), TextToSpeech.OnInitListener {
     }
 
     private fun loadModelAndListen() {
-        VoskWakeWord.loadSavedModel(this) { success, _ ->
+
+        VoskWakeWord.loadSavedModel(this) { success, message ->
+
             if (!active.get()) return@loadSavedModel
+
             if (success) {
-                say("نوفا شغالة. قولي سامعني لما تحتاجني.")
+
+                modelReady = true
+
+                if (ttsReady) {
+                    say("نوفا شغالة. قولي سامعني لما تحتاجني.")
+                }
+
                 listenForWakeWord()
+
             } else {
+
                 say("مش قادرة أجهز نموذج التعرف على الكلام.")
+
                 stopNova()
             }
         }
     }
 
     private fun listenForWakeWord() {
+
         if (!active.get()) return
 
-        VoskWakeWord.listenForCommand(this, 6500L) { success, text ->
+        VoskWakeWord.listenForCommand(
+            this,
+            6500L
+        ) { success, text ->
+
             if (!active.get()) return@listenForCommand
 
             if (success && normalize(text).contains("سامعني")) {
-                say("أيوه، سامعاك. اتكلم.")
+
+                // لا تتكلم قبل اختبار البصمة
                 verifyOwnerThenCommand()
+
             } else {
-                handler.postDelayed({ listenForWakeWord() }, 250)
+
+                handler.postDelayed({
+                    listenForWakeWord()
+                }, 250)
             }
         }
     }
 
     private fun verifyOwnerThenCommand() {
+
         if (!active.get()) return
 
-        VoicePrint.verifyOwner(this) { matched, _ ->
+        VoicePrint.verifyOwner(this) { matched, message ->
+
             if (!active.get()) return@verifyOwner
 
             if (matched) {
-                say("اتفضل، قول أمرك.")
-                handler.postDelayed({ listenForCommand() }, 700)
+
+                say("أيوه، اتفضل قول أمرك.")
+
+                // ندي وقت لصوت نوفا يخلص قبل تسجيل الأمر
+                handler.postDelayed({
+                    listenForCommand()
+                }, 2200)
+
             } else {
+
                 say("الصوت مش مطابق.")
-                handler.postDelayed({ listenForWakeWord() }, 700)
+
+                handler.postDelayed({
+                    listenForWakeWord()
+                }, 1600)
             }
         }
     }
 
     private fun listenForCommand() {
+
         if (!active.get()) return
 
-        VoskWakeWord.listenForCommand(this, 6500L) { success, text ->
+        VoskWakeWord.listenForCommand(
+            this,
+            6500L
+        ) { success, text ->
+
             if (!active.get()) return@listenForCommand
 
-            if (success) executeCommand(text)
-            else say("مسمعتش الأمر. ناديني بسامعني تاني.")
+            if (success && text.isNotBlank()) {
 
-            handler.postDelayed({ listenForWakeWord() }, 700)
+                executeCommand(text)
+
+            } else {
+
+                say("مسمعتش الأمر. ناديني بسامعني تاني.")
+            }
+
+            handler.postDelayed({
+                listenForWakeWord()
+            }, 1800)
         }
     }
 
     private fun executeCommand(raw: String) {
+
         val command = normalize(raw)
 
         when {
+
             has(command, "افتح واتساب", "شغل واتساب") ->
                 openApp("com.whatsapp", "واتساب")
 
@@ -163,52 +244,82 @@ class NovaBackgroundService : Service(), TextToSpeech.OnInitListener {
                 openApp("com.android.chrome", "كروم")
 
             has(command, "افتح الاعدادات", "افتح الضبط") -> {
+
                 say("حاضر، بفتح الإعدادات.")
-                launch(Intent(android.provider.Settings.ACTION_SETTINGS))
+
+                launch(
+                    Intent(android.provider.Settings.ACTION_SETTINGS)
+                )
             }
 
             has(command, "الشاشه الرئيسيه", "الرئيسيه") -> {
-                val i = Intent(Intent.ACTION_MAIN)
+
+                val intent = Intent(Intent.ACTION_MAIN)
                     .addCategory(Intent.CATEGORY_HOME)
-                launch(i)
+
+                launch(intent)
             }
 
             has(command, "اقفل نوفا", "ايقاف نوفا", "اسكتي") -> {
+
                 say("حاضر، هوقف نفسي.")
-                handler.postDelayed({ stopNova() }, 500)
+
+                handler.postDelayed({
+                    stopNova()
+                }, 1000)
+
                 return
             }
 
-            else -> say("لسه مش بعرف أنفذ الأمر ده.")
+            else -> {
+
+                say("لسه مش بعرف أنفذ الأمر ده.")
+            }
         }
     }
 
     private fun openApp(pkg: String, name: String) {
-        val i = packageManager.getLaunchIntentForPackage(pkg)
-        if (i == null) {
+
+        val intent = packageManager.getLaunchIntentForPackage(pkg)
+
+        if (intent == null) {
+
             say("مش لاقية تطبيق $name.")
+
         } else {
+
             say("حاضر، بفتح $name.")
-            launch(i)
+
+            launch(intent)
         }
     }
 
     private fun openCamera() {
+
         say("حاضر، بفتح الكاميرا.")
-        launch(Intent("android.media.action.IMAGE_CAPTURE"))
+
+        launch(
+            Intent("android.media.action.IMAGE_CAPTURE")
+        )
     }
 
     private fun launch(intent: Intent) {
+
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+
         try {
+
             startActivity(intent)
+
         } catch (_: Exception) {
+
             say("مش قادرة أفتح التطبيق.")
         }
     }
 
-    private fun normalize(value: String): String =
-        value.lowercase(Locale("ar", "EG"))
+    private fun normalize(value: String): String {
+
+        return value.lowercase(Locale("ar", "EG"))
             .replace("أ", "ا")
             .replace("إ", "ا")
             .replace("آ", "ا")
@@ -216,43 +327,79 @@ class NovaBackgroundService : Service(), TextToSpeech.OnInitListener {
             .replace("ة", "ه")
             .replace(Regex("\\s+"), " ")
             .trim()
+    }
 
-    private fun has(text: String, vararg phrases: String) =
-        phrases.any { text.contains(normalize(it)) }
+    private fun has(text: String, vararg phrases: String): Boolean {
 
-    private fun say(text: String) {
-        if (ttsReady) {
-            tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "nova_bg")
+        return phrases.any {
+            text.contains(normalize(it))
         }
     }
 
-    private fun stopNova() {
-        active.set(false)
-        VoskWakeWord.stopListening()
-        handler.removeCallbacksAndMessages(null)
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
+    private fun say(text: String) {
+
+        if (ttsReady && active.get()) {
+
+            tts?.speak(
+                text,
+                TextToSpeech.QUEUE_FLUSH,
+                null,
+                "nova_bg"
+            )
+        }
     }
 
     override fun onInit(status: Int) {
+
         if (status == TextToSpeech.SUCCESS) {
-            val result = tts?.setLanguage(Locale("ar", "EG"))
+
+            val result = tts?.setLanguage(
+                Locale("ar", "EG")
+            )
+
             ttsReady =
                 result != TextToSpeech.LANG_MISSING_DATA &&
                 result != TextToSpeech.LANG_NOT_SUPPORTED
 
             tts?.setSpeechRate(0.9f)
             tts?.setPitch(1.05f)
+
+            if (ttsReady && modelReady && active.get()) {
+                say("نوفا شغالة. قولي سامعني لما تحتاجني.")
+            }
         }
     }
 
-    override fun onDestroy() {
+    private fun stopNova() {
+
         active.set(false)
+
         VoskWakeWord.stopListening()
+
         handler.removeCallbacksAndMessages(null)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+        } else {
+            @Suppress("DEPRECATION")
+            stopForeground(true)
+        }
+
+        stopSelf()
+    }
+
+    override fun onDestroy() {
+
+        active.set(false)
+
+        VoskWakeWord.stopListening()
+
+        handler.removeCallbacksAndMessages(null)
+
         tts?.stop()
         tts?.shutdown()
         tts = null
+
         super.onDestroy()
     }
 
