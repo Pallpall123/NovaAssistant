@@ -72,10 +72,9 @@ object VoicePrint {
 )
 
 val newExtractor = SpeakerEmbeddingExtractor(
+    assetManager = null,
     config = config
 )
-
-                val newExtractor = SpeakerEmbeddingExtractor(config)
 
                 synchronized(this) {
                     extractor?.release()
