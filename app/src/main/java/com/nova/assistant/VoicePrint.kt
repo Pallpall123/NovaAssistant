@@ -19,7 +19,7 @@ object VoicePrint {
     private const val MODEL_NAME =
         "3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx"
 
-    // نفس مفاتيح التخزين القديمة للحفاظ على بصمتك المسجلة
+    // الحفاظ على مكان البصمة القديمة
     private const val PREFS = "nova_voice_print"
     private const val EMBEDDING_KEY = "owner_embedding"
 
@@ -63,13 +63,13 @@ object VoicePrint {
                     throw Exception("ملف النموذج غير مكتمل")
                 }
 
-                // التصحيح: استخدام constructor الصحيح بدل Builder
-                val config = SpeakerEmbeddingExtractorConfig(
-                    model = modelFile.absolutePath,
-                    numThreads = 2,
-                    debug = false,
-                    provider = "cpu"
-                )
+                // طريقة إنشاء الإعدادات المتوافقة مع نسخة المكتبة
+                val config = SpeakerEmbeddingExtractorConfig.builder()
+                    .setModel(modelFile.absolutePath)
+                    .setNumThreads(2)
+                    .setDebug(false)
+                    .setProvider("cpu")
+                    .build()
 
                 val newExtractor = SpeakerEmbeddingExtractor(config)
 
