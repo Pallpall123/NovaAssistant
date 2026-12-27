@@ -22,10 +22,14 @@ import java.util.concurrent.atomic.AtomicBoolean
 object VoskWakeWord {
 
     private const val RATE = 16000
+    private const val MODEL_FOLDER = "vosk-model-ar-mgb2-0.4"
+
     private val executor = Executors.newSingleThreadExecutor()
     private val handler = Handler(Looper.getMainLooper())
 
-    @Volatile private var model: Model? = null
+    @Volatile
+    private var model: Model? = null
+
     private val listening = AtomicBoolean(false)
     private val stopRequested = AtomicBoolean(false)
 
@@ -34,7 +38,9 @@ object VoskWakeWord {
         success: Boolean,
         message: String
     ) {
-        handler.post { callback(success, message) }
+        handler.post {
+            callback(success, message)
+        }
     }
 
     fun isReady(): Boolean = model != null
@@ -47,16 +53,22 @@ object VoskWakeWord {
         val app = context.applicationContext
 
         executor.execute {
+            var success = false
+            var message = ""
+
             try {
                 val source = DocumentFile.fromTreeUri(app, uri)
                     ?: throw Exception("تعذر قراءة المجلد")
 
-                val target = File(app.filesDir, "vosk-model-ar-mgb2-0.4")
+                val target = File(app.filesDir, MODEL_FOLDER)
 
                 model?.close()
                 model = null
 
-                if (target.exists()) target.deleteRecursively()
+                if (target.exists()) {
+                    target.deleteRecursively()
+                }
+
                 target.mkdirs()
 
                 fun copyTree(folder: DocumentFile, destination: File) {
@@ -69,11 +81,12 @@ object VoskWakeWord {
                         if (item.isDirectory) {
                             copyTree(item, output)
                         } else {
-                            app.contentResolver.openInputStream(item.uri)?.use { input ->
-                                output.outputStream().use { out ->
-                                    input.copyTo(out)
-                                }
-                            } ?: throw Exception("تعذر نسخ $name")
+                            app.contentResolver
+                                .openInputStream(item.uri)?.use { input ->
+                                    output.outputStream().use { out ->
+                                        input.copyTo(out)
+                                    }
+                                } ?: throw Exception("تعذر نسخ $name")
                         }
                     }
                 }
@@ -90,15 +103,14 @@ object VoskWakeWord {
 
                 model = Model(target.absolutePath)
 
-                deliver(callback, true, "تم تحميل نموذج Vosk العربي بنجاح")
+                success = true
+                message = "تم تحميل نموذج Vosk العربي بنجاح"
 
             } catch (e: Exception) {
-                deliver(
-                    callback,
-                    false,
-                    "فشل تحميل النموذج: ${e.message}"
-                )
+                message = "فشل تحميل النموذج: ${e.message}"
             }
+
+            deliver(callback, success, message)
         }
     }
 
@@ -114,11 +126,11 @@ object VoskWakeWord {
         val app = context.applicationContext
 
         executor.execute {
+            var success = false
+            var message = ""
+
             try {
-                val folder = File(
-                    app.filesDir,
-                    "vosk-model-ar-mgb2-0.4"
-                )
+                val folder = File(app.filesDir, MODEL_FOLDER)
 
                 if (
                     !File(folder, "am").exists() ||
@@ -130,15 +142,14 @@ object VoskWakeWord {
 
                 model = Model(folder.absolutePath)
 
-                deliver(callback, true, "تم تجهيز نموذج التعرف العربي")
+                success = true
+                message = "تم تجهيز نموذج التعرف العربي"
 
             } catch (e: Exception) {
-                deliver(
-                    callback,
-                    false,
-                    "تعذر تجهيز النموذج: ${e.message}"
-                )
+                message = "تعذر تجهيز النموذج: ${e.message}"
             }
+
+            deliver(callback, success, message)
         }
     }
 
@@ -165,11 +176,13 @@ object VoskWakeWord {
 
         stopRequested.set(false)
 
-        val app = context.applicationContext
-
         executor.execute {
+
             var audio: AudioRecord? = null
             var recognizer: Recognizer? = null
+
+            var resultSuccess = false
+            var resultMessage = ""
 
             try {
                 val currentModel = model
@@ -197,7 +210,10 @@ object VoskWakeWord {
                     throw Exception("تعذر تشغيل الميكروفون")
                 }
 
-                recognizer = Recognizer(currentModel, RATE.toFloat())
+                recognizer = Recognizer(
+                    currentModel,
+                    RATE.toFloat()
+                )
 
                 audio.startRecording()
 
@@ -209,10 +225,16 @@ object VoskWakeWord {
                     !stopRequested.get() &&
                     System.currentTimeMillis() - startTime < durationMs
                 ) {
-                    val count = audio.read(buffer, 0, buffer.size)
+                    val count = audio.read(
+                        buffer,
+                        0,
+                        buffer.size
+                    )
 
                     if (count > 0) {
+
                         if (recognizer.acceptWaveForm(buffer, count)) {
+
                             val part = JSONObject(recognizer.result)
                                 .optString("text", "")
 
@@ -220,33 +242,40 @@ object VoskWakeWord {
                                 recognizedParts.add(part)
                             }
                         }
+
                     } else if (count < 0) {
                         throw Exception("حدث خطأ أثناء قراءة الصوت")
                     }
                 }
 
-                val lastPart = JSONObject(recognizer.finalResult)
-                    .optString("text", "")
+                if (!stopRequested.get()) {
+                    val lastPart = JSONObject(recognizer.finalResult)
+                        .optString("text", "")
 
-                if (lastPart.isNotBlank()) {
-                    recognizedParts.add(lastPart)
+                    if (lastPart.isNotBlank()) {
+                        recognizedParts.add(lastPart)
+                    }
                 }
 
                 val finalText = recognizedParts.joinToString(" ").trim()
 
                 if (finalText.isBlank()) {
-                    deliver(callback, false, "لم أسمع أمراً واضحاً")
+                    resultSuccess = false
+                    resultMessage = "لم أسمع أمراً واضحاً"
                 } else {
-                    deliver(callback, true, finalText)
+                    resultSuccess = true
+                    resultMessage = finalText
                 }
 
             } catch (e: Exception) {
-                deliver(
-                    callback,
-                    false,
+
+                resultSuccess = false
+                resultMessage =
                     "خطأ في التعرف على الكلام: ${e.message}"
-                )
+
             } finally {
+
+                // تحرير الميكروفون أولاً
                 try {
                     if (
                         audio?.recordingState ==
@@ -262,12 +291,29 @@ object VoskWakeWord {
                 } catch (_: Exception) {
                 }
 
+                // إغلاق أداة التعرف
                 try {
                     recognizer?.close()
                 } catch (_: Exception) {
                 }
 
+                audio = null
+                recognizer = null
+
+                // السماح بجلسة استماع جديدة
                 listening.set(false)
+
+                // إرسال النتيجة بعد انتهاء تحرير الموارد
+                if (stopRequested.get()) {
+                    resultSuccess = false
+                    resultMessage = "تم إيقاف الاستماع"
+                }
+
+                deliver(
+                    callback,
+                    resultSuccess,
+                    resultMessage
+                )
             }
         }
     }
