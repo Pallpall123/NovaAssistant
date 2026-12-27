@@ -19,7 +19,7 @@ object VoicePrint {
     private const val MODEL_NAME =
         "3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx"
 
-    // الحفاظ على مكان البصمة القديمة
+    // مفاتيح البصمة القديمة كما هي
     private const val PREFS = "nova_voice_print"
     private const val EMBEDDING_KEY = "owner_embedding"
 
@@ -32,6 +32,8 @@ object VoicePrint {
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
+    private val extractorLock = Any()
+
     private fun report(
         callback: (Boolean, String) -> Unit,
         success: Boolean,
@@ -40,6 +42,20 @@ object VoicePrint {
         mainHandler.post {
             callback(success, message)
         }
+    }
+
+    private fun createExtractor(modelFile: File): SpeakerEmbeddingExtractor {
+        val config = SpeakerEmbeddingExtractorConfig(
+            model = modelFile.absolutePath,
+            numThreads = 2,
+            debug = false,
+            provider = "cpu"
+        )
+
+        return SpeakerEmbeddingExtractor(
+            assetManager = null,
+            config = config
+        )
     }
 
     fun initializeFromUri(
@@ -63,20 +79,9 @@ object VoicePrint {
                     throw Exception("ملف النموذج غير مكتمل")
                 }
 
-                // طريقة إنشاء الإعدادات المتوافقة مع نسخة المكتبة
-                val config = SpeakerEmbeddingExtractorConfig(
-    model = modelFile.absolutePath,
-    numThreads = 2,
-    debug = false,
-    provider = "cpu"
-)
+                val newExtractor = createExtractor(modelFile)
 
-val newExtractor = SpeakerEmbeddingExtractor(
-    assetManager = null,
-    config = config
-)
-
-                synchronized(this) {
+                synchronized(extractorLock) {
                     extractor?.release()
                     extractor = newExtractor
                 }
@@ -97,9 +102,57 @@ val newExtractor = SpeakerEmbeddingExtractor(
         }.start()
     }
 
+    // تحميل النموذج المحفوظ تلقائياً
+    fun loadSavedModel(
+        context: Context,
+        onResult: (Boolean, String) -> Unit
+    ) {
+        val app = context.applicationContext
+
+        Thread {
+            try {
+                synchronized(extractorLock) {
+
+                    if (extractor != null) {
+                        report(
+                            onResult,
+                            true,
+                            "نموذج بصمة الصوت جاهز"
+                        )
+                        return@synchronized
+                    }
+
+                    val modelFile = File(app.filesDir, MODEL_NAME)
+
+                    if (!modelFile.exists() || modelFile.length() < 1_000_000) {
+                        throw Exception(
+                            "ملف نموذج بصمة الصوت غير موجود. اختاره من جديد."
+                        )
+                    }
+
+                    extractor = createExtractor(modelFile)
+                }
+
+                report(
+                    onResult,
+                    true,
+                    "تم تحميل نموذج بصمة الصوت المحفوظ"
+                )
+
+            } catch (e: Throwable) {
+                report(
+                    onResult,
+                    false,
+                    "تعذر تحميل نموذج البصمة: ${e.message}"
+                )
+            }
+        }.start()
+    }
+
     private fun recordEmbedding(): FloatArray {
+
         val currentExtractor = extractor
-            ?: throw Exception("اختار نموذج البصمة أولًا")
+            ?: throw Exception("نموذج البصمة غير جاهز")
 
         val minBuffer = AudioRecord.getMinBufferSize(
             SAMPLE_RATE,
@@ -130,13 +183,18 @@ val newExtractor = SpeakerEmbeddingExtractor(
             val buffer = ShortArray(1600)
 
             recorder.startRecording()
+
             val startTime = System.currentTimeMillis()
 
             while (
                 System.currentTimeMillis() - startTime <
                 RECORD_SECONDS * 1000L
             ) {
-                val count = recorder.read(buffer, 0, buffer.size)
+                val count = recorder.read(
+                    buffer,
+                    0,
+                    buffer.size
+                )
 
                 if (count > 0) {
                     val samples = FloatArray(count) {
@@ -144,6 +202,7 @@ val newExtractor = SpeakerEmbeddingExtractor(
                     }
 
                     stream.acceptWaveform(samples, SAMPLE_RATE)
+
                 } else if (count < 0) {
                     throw Exception("حدث خطأ أثناء قراءة الميكروفون")
                 }
@@ -231,7 +290,7 @@ val newExtractor = SpeakerEmbeddingExtractor(
                     PREFS,
                     Context.MODE_PRIVATE
                 ).getString(EMBEDDING_KEY, null)
-                    ?: throw Exception("سجل بصمتك أولًا")
+                    ?: throw Exception("سجل بصمتك أولاً")
 
                 val savedEmbedding = savedText
                     .split(",")
