@@ -2,7 +2,6 @@
 package com.nova.assistant
 
 import android.Manifest
-import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -186,21 +185,37 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         checkVoiceIdentity(true)
     }
 
+    // تم تعديل التحقق لمنع صوت نوفا من التأثير على تسجيل البصمة
     private fun checkVoiceIdentity(startAfterMatch: Boolean) {
-        statusText.text = "بتأكد من بصمتك الصوتية..."
-        speak("ثواني، بتأكد من صوتك.")
 
-        VoicePrint.verifyOwner(this) { matched, message ->
-            showResult(matched, message)
+        // إيقاف أي كلام صادر من نوفا
+        voice?.stop()
 
-            if (matched && startAfterMatch) {
-                prepareAssistant()
-            } else if (!matched) {
-                speak("الصوت مش مطابق.")
-            } else {
-                speak(message)
+        // إظهار تعليمات للمستخدم بدون تشغيل الصوت
+        statusText.text =
+            "اتكلم دلوقتي بصوتك الطبيعي لمدة 5 ثوانٍ..."
+
+        // انتظار قصير حتى يختفي صوت السماعة
+        handler.postDelayed({
+
+            if (isFinishing || isDestroyed) return@postDelayed
+
+            VoicePrint.verifyOwner(this) { matched, message ->
+
+                showResult(matched, message)
+
+                if (matched && startAfterMatch) {
+                    prepareAssistant()
+
+                } else if (!matched) {
+                    speak("الصوت مش مطابق.")
+
+                } else {
+                    speak(message)
+                }
             }
-        }
+
+        }, 700)
     }
 
     private fun prepareAssistant() {
