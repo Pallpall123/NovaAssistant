@@ -132,7 +132,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 } else if (!hasMicrophonePermission()) {
                     permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                 } else {
-                    checkVoiceIdentity(true)
+                    startAssistantAfterPermission()
                 }
             }
         }
@@ -185,17 +185,12 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         checkVoiceIdentity(true)
     }
 
-    // تم تعديل التحقق لمنع صوت نوفا من التأثير على تسجيل البصمة
     private fun checkVoiceIdentity(startAfterMatch: Boolean) {
-
-        // إيقاف أي كلام صادر من نوفا
         voice?.stop()
 
-        // إظهار تعليمات للمستخدم بدون تشغيل الصوت
         statusText.text =
             "اتكلم دلوقتي بصوتك الطبيعي لمدة 5 ثوانٍ..."
 
-        // انتظار قصير حتى يختفي صوت السماعة
         handler.postDelayed({
 
             if (isFinishing || isDestroyed) return@postDelayed
@@ -206,10 +201,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
                 if (matched && startAfterMatch) {
                     prepareAssistant()
-
                 } else if (!matched) {
                     speak("الصوت مش مطابق.")
-
                 } else {
                     speak(message)
                 }
@@ -219,90 +212,34 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun prepareAssistant() {
-        statusText.text = "بجهز نوفا للتعرف على أوامرك..."
+        statusText.text = "بشغل نوفا في الخلفية..."
 
-        VoskWakeWord.loadSavedModel(this) { success, message ->
-            if (!success) {
-                statusText.text = message
-                speak("لازم تستورد نموذج التعرف العربي الأول.")
-                return@loadSavedModel
+        try {
+            val intent = Intent(this, NovaBackgroundService::class.java).apply {
+                action = NovaBackgroundService.ACTION_START
             }
+
+            ContextCompat.startForegroundService(this, intent)
 
             assistantRunning = true
-            statusText.text = "نوفا جاهزة. اتفضل قول الأمر."
-            speak("أيوه، اتفضل. أنا سامعاك.")
+            statusText.text = "نوفا شغالة في الخلفية. نادِيها: سامعني"
 
-            listenForNextCommand()
+        } catch (e: Exception) {
+            assistantRunning = false
+            statusText.text = "تعذر تشغيل نوفا: ${e.message}"
         }
     }
 
-    private fun listenForNextCommand() {
-        if (!assistantRunning || isFinishing) return
+    private fun stopAssistant() {
+        assistantRunning = false
 
-        statusText.text = "نوفا سامعاك... قول الأمر."
-
-        VoskWakeWord.listenForCommand(
-            this,
-            6500L
-        ) { success, result ->
-
-            if (!assistantRunning) return@listenForCommand
-
-            if (success) {
-                statusText.text = "سمعت: $result"
-                executeCommand(result)
-            } else {
-                statusText.text = "$result\nهسمعك تاني."
-            }
-
-            if (assistantRunning) {
-                handler.postDelayed({
-                    listenForNextCommand()
-                }, 900)
-            }
+        val intent = Intent(this, NovaBackgroundService::class.java).apply {
+            action = NovaBackgroundService.ACTION_STOP
         }
-    }
 
-    private fun executeCommand(rawCommand: String) {
-        val command = normalize(rawCommand)
+        startService(intent)
 
-        when {
-            containsAny(command, "افتح واتساب", "شغل واتساب") ->
-                openApp("com.whatsapp", "واتساب")
-
-            containsAny(command, "افتح الكاميرا", "شغل الكاميرا") ->
-                openCamera()
-
-            containsAny(command, "افتح يوتيوب", "شغل يوتيوب") ->
-                openApp("com.google.android.youtube", "يوتيوب")
-
-            containsAny(command, "افتح فيسبوك", "شغل فيسبوك") ->
-                openApp("com.facebook.katana", "فيسبوك")
-
-            containsAny(command, "افتح كروم", "شغل كروم") ->
-                openApp("com.android.chrome", "كروم")
-
-            containsAny(command, "افتح الاعدادات", "افتح الضبط") ->
-                openSettings()
-
-            containsAny(command, "الشاشه الرئيسيه", "الرئيسيه", "روح للرئيسيه") ->
-                goHome()
-
-            containsAny(command, "رجوع", "ارجع", "عوده") ->
-                goBack()
-
-            containsAny(command, "اقفل نوفا", "ايقاف نوفا", "اسكتي") -> {
-                speak("حاضر، هوقف الاستماع.")
-                stopAssistant()
-                return
-            }
-
-            else -> {
-                statusText.text =
-                    "الأمر ده لسه مش موجود عندي: $rawCommand"
-                speak("الأمر ده لسه مش بعرف أنفذه.")
-            }
-        }
+        statusText.text = "نوفا توقفت."
     }
 
     private fun normalize(value: String): String {
@@ -379,13 +316,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         onBackPressedDispatcher.onBackPressed()
     }
 
-    private fun stopAssistant() {
-        assistantRunning = false
-        VoskWakeWord.stopListening()
-        handler.removeCallbacksAndMessages(null)
-        statusText.text = "نوفا توقفت. اضغط تشغيل نوفا للبدء."
-    }
-
     private fun showResult(success: Boolean, message: String) {
         statusText.text = message
         Toast.makeText(this, message, Toast.LENGTH_LONG).show()
@@ -422,7 +352,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     override fun onDestroy() {
         assistantRunning = false
         handler.removeCallbacksAndMessages(null)
-        VoskWakeWord.stopListening()
 
         voice?.stop()
         voice?.shutdown()
