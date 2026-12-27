@@ -158,6 +158,13 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             }
         }
 
+        val accessibilityButton = Button(this).apply {
+            text = "تفعيل التحكم في التطبيقات"
+            setOnClickListener {
+                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            }
+        }
+
         layout.addView(title)
         layout.addView(statusText)
 
@@ -166,7 +173,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             registerButton,
             verifyButton,
             startButton,
-            chooseVoskButton
+            chooseVoskButton,
+            accessibilityButton
         ).forEach { button ->
             layout.addView(
                 button,
