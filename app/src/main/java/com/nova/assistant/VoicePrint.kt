@@ -64,12 +64,16 @@ object VoicePrint {
                 }
 
                 // طريقة إنشاء الإعدادات المتوافقة مع نسخة المكتبة
-                val config = SpeakerEmbeddingExtractorConfig.builder()
-                    .setModel(modelFile.absolutePath)
-                    .setNumThreads(2)
-                    .setDebug(false)
-                    .setProvider("cpu")
-                    .build()
+                val config = SpeakerEmbeddingExtractorConfig(
+    model = modelFile.absolutePath,
+    numThreads = 2,
+    debug = false,
+    provider = "cpu"
+)
+
+val newExtractor = SpeakerEmbeddingExtractor(
+    config = config
+)
 
                 val newExtractor = SpeakerEmbeddingExtractor(config)
 
