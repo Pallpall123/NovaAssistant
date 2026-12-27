@@ -259,16 +259,44 @@ class NovaBackgroundService : Service(), TextToSpeech.OnInitListener {
             has(command, "افتح كروم", "شغل كروم") ->
                 openApp("com.android.chrome", "كروم")
 
-            has(command, "افتح الاعدادات", "افتح الضبط") -> {
-                say("حاضر، بفتح الإعدادات.")
-                launch(Intent(android.provider.Settings.ACTION_SETTINGS))
+            has(command, "ارجع", "رجوع", "الصفحه السابقه") -> {
+                if (NovaAccessibilityService.goBack()) say("حاضر، رجعت.")
+                else say("خدمة التحكم مش مفعلة.")
             }
 
             has(command, "الشاشه الرئيسيه", "الرئيسيه") -> {
-                val intent = Intent(Intent.ACTION_MAIN)
-                    .addCategory(Intent.CATEGORY_HOME)
+                if (!NovaAccessibilityService.goHome()) {
+                    val intent = Intent(Intent.ACTION_MAIN)
+                        .addCategory(Intent.CATEGORY_HOME)
+                    launch(intent)
+                }
+            }
 
-                launch(intent)
+            command.startsWith("اضغط على ") || command.startsWith("اضغط ") -> {
+                val label = command.removePrefix("اضغط على ").removePrefix("اضغط ").trim()
+                if (NovaAccessibilityService.clickText(label)) say("حاضر، ضغطت على $label.")
+                else say("مش لاقية الزر ده، أو خدمة التحكم مش مفعلة.")
+            }
+
+            command.startsWith("اكتب ") -> {
+                val value = command.removePrefix("اكتب ").trim()
+                if (NovaAccessibilityService.typeText(value)) say("كتبت الكلام.")
+                else say("مش لاقية خانة كتابة مفتوحة.")
+            }
+
+            has(command, "انزل لتحت", "اسكرول لتحت", "مرر لتحت") -> {
+                if (NovaAccessibilityService.scrollDown()) say("حاضر.")
+                else say("مش قادرة أحرك الصفحة.")
+            }
+
+            has(command, "اطلع لفوق", "اسكرول لفوق", "مرر لفوق") -> {
+                if (NovaAccessibilityService.scrollUp()) say("حاضر.")
+                else say("مش قادرة أحرك الصفحة.")
+            }
+
+            has(command, "افتح الاعدادات", "افتح الضبط") -> {
+                say("حاضر، بفتح الإعدادات.")
+                launch(Intent(android.provider.Settings.ACTION_SETTINGS))
             }
 
             has(command, "اقفل نوفا", "ايقاف نوفا", "اسكتي") -> {
@@ -281,7 +309,7 @@ class NovaBackgroundService : Service(), TextToSpeech.OnInitListener {
                 return
             }
 
-            else -> say("لسه مش بعرف أنفذ الأمر ده.")
+            else -> say("لسه مش بعرف الأمر ده. جرب اضغط على اسم زر، أو اكتب وبعدها الكلام.")
         }
     }
 
