@@ -19,8 +19,10 @@ object VoicePrint {
     private const val MODEL_NAME =
         "3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx"
 
+    // نفس مفاتيح التخزين القديمة للحفاظ على بصمتك المسجلة
     private const val PREFS = "nova_voice_print"
     private const val EMBEDDING_KEY = "owner_embedding"
+
     private const val SAMPLE_RATE = 16000
     private const val RECORD_SECONDS = 5
     private const val MATCH_THRESHOLD = 0.65f
@@ -61,12 +63,13 @@ object VoicePrint {
                     throw Exception("ملف النموذج غير مكتمل")
                 }
 
-                val config = SpeakerEmbeddingExtractorConfig.builder()
-                    .setModel(modelFile.absolutePath)
-                    .setNumThreads(2)
-                    .setDebug(false)
-                    .setProvider("cpu")
-                    .build()
+                // التصحيح: استخدام constructor الصحيح بدل Builder
+                val config = SpeakerEmbeddingExtractorConfig(
+                    model = modelFile.absolutePath,
+                    numThreads = 2,
+                    debug = false,
+                    provider = "cpu"
+                )
 
                 val newExtractor = SpeakerEmbeddingExtractor(config)
 
@@ -81,11 +84,11 @@ object VoicePrint {
                     "تم تجهيز نموذج بصمة الصوت بنجاح"
                 )
 
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 report(
                     onResult,
                     false,
-                    "فشل تجهيز النموذج: ${e.message}"
+                    "فشل تجهيز النموذج: ${e.message ?: e.javaClass.simpleName}"
                 )
             }
         }.start()
