@@ -12,6 +12,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import androidx.core.app.NotificationCompat
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
@@ -40,7 +41,6 @@ class NovaBackgroundService : Service(), TextToSpeech.OnInitListener {
 
     override fun onCreate() {
         super.onCreate()
-
         tts = TextToSpeech(this, this)
         createNotificationChannel()
     }
@@ -114,9 +114,7 @@ class NovaBackgroundService : Service(), TextToSpeech.OnInitListener {
             .build()
     }
 
-    // تجهيز النموذجين قبل بدء الاستماع
     private fun loadModels() {
-
         if (!active.get()) return
 
         VoicePrint.loadSavedModel(this) { success, message ->
@@ -130,13 +128,11 @@ class NovaBackgroundService : Service(), TextToSpeech.OnInitListener {
             }
 
             voiceModelReady = true
-
             loadRecognitionModel()
         }
     }
 
     private fun loadRecognitionModel() {
-
         if (!active.get()) return
 
         VoskWakeWord.loadSavedModel(this) { success, message ->
@@ -159,16 +155,13 @@ class NovaBackgroundService : Service(), TextToSpeech.OnInitListener {
     }
 
     private fun announceReady() {
-
         if (!active.get() || startupMessageSent) return
 
         startupMessageSent = true
-
         say("نوفا شغالة. قولي سامعني لما تحتاجني.")
     }
 
     private fun listenForWakeWord() {
-
         if (!active.get() || !recognitionModelReady) return
 
         VoskWakeWord.listenForCommand(
@@ -188,35 +181,38 @@ class NovaBackgroundService : Service(), TextToSpeech.OnInitListener {
         }
     }
 
+    // طلب عينة صوت واضحة بعد كلمة التنبيه
     private fun verifyOwnerThenCommand() {
-
         if (!active.get()) return
 
-        VoicePrint.verifyOwner(this) { matched, message ->
+        sayThen("قول جملة قصيرة بصوتك عشان أتأكد إن ده أنت.") {
 
-            if (!active.get()) return@verifyOwner
+            handler.postDelayed({
+                if (!active.get()) return@postDelayed
 
-            if (matched) {
+                VoicePrint.verifyOwner(this) { matched, message ->
 
-                say("أيوه، اتفضل قول أمرك.")
+                    if (!active.get()) return@verifyOwner
 
-                handler.postDelayed({
-                    listenForCommand()
-                }, 2200)
+                    if (matched) {
+                        sayThen("أيوه، اتفضل قول أمرك.") {
+                            handler.postDelayed({
+                                listenForCommand()
+                            }, 350)
+                        }
+                    } else {
+                        say("الصوت مش مطابق.")
 
-            } else {
-
-                say("الصوت مش مطابق.")
-
-                handler.postDelayed({
-                    listenForWakeWord()
-                }, 1600)
-            }
+                        handler.postDelayed({
+                            listenForWakeWord()
+                        }, 1600)
+                    }
+                }
+            }, 350)
         }
     }
 
     private fun listenForCommand() {
-
         if (!active.get()) return
 
         VoskWakeWord.listenForCommand(
@@ -239,7 +235,6 @@ class NovaBackgroundService : Service(), TextToSpeech.OnInitListener {
     }
 
     private fun executeCommand(raw: String) {
-
         val command = normalize(raw)
 
         when {
@@ -260,8 +255,11 @@ class NovaBackgroundService : Service(), TextToSpeech.OnInitListener {
                 openApp("com.android.chrome", "كروم")
 
             has(command, "ارجع", "رجوع", "الصفحه السابقه") -> {
-                if (NovaAccessibilityService.goBack()) say("حاضر، رجعت.")
-                else say("خدمة التحكم مش مفعلة.")
+                if (NovaAccessibilityService.goBack()) {
+                    say("حاضر، رجعت.")
+                } else {
+                    say("خدمة التحكم مش مفعلة.")
+                }
             }
 
             has(command, "الشاشه الرئيسيه", "الرئيسيه") -> {
@@ -272,26 +270,45 @@ class NovaBackgroundService : Service(), TextToSpeech.OnInitListener {
                 }
             }
 
-            command.startsWith("اضغط على ") || command.startsWith("اضغط ") -> {
-                val label = command.removePrefix("اضغط على ").removePrefix("اضغط ").trim()
-                if (NovaAccessibilityService.clickText(label)) say("حاضر، ضغطت على $label.")
-                else say("مش لاقية الزر ده، أو خدمة التحكم مش مفعلة.")
+            command.startsWith("اضغط على ") ||
+                command.startsWith("اضغط ") -> {
+
+                val label = command
+                    .removePrefix("اضغط على ")
+                    .removePrefix("اضغط ")
+                    .trim()
+
+                if (NovaAccessibilityService.clickText(label)) {
+                    say("حاضر، ضغطت على $label.")
+                } else {
+                    say("مش لاقية الزر ده، أو خدمة التحكم مش مفعلة.")
+                }
             }
 
             command.startsWith("اكتب ") -> {
                 val value = command.removePrefix("اكتب ").trim()
-                if (NovaAccessibilityService.typeText(value)) say("كتبت الكلام.")
-                else say("مش لاقية خانة كتابة مفتوحة.")
+
+                if (NovaAccessibilityService.typeText(value)) {
+                    say("كتبت الكلام.")
+                } else {
+                    say("مش لاقية خانة كتابة مفتوحة.")
+                }
             }
 
             has(command, "انزل لتحت", "اسكرول لتحت", "مرر لتحت") -> {
-                if (NovaAccessibilityService.scrollDown()) say("حاضر.")
-                else say("مش قادرة أحرك الصفحة.")
+                if (NovaAccessibilityService.scrollDown()) {
+                    say("حاضر.")
+                } else {
+                    say("مش قادرة أحرك الصفحة.")
+                }
             }
 
             has(command, "اطلع لفوق", "اسكرول لفوق", "مرر لفوق") -> {
-                if (NovaAccessibilityService.scrollUp()) say("حاضر.")
-                else say("مش قادرة أحرك الصفحة.")
+                if (NovaAccessibilityService.scrollUp()) {
+                    say("حاضر.")
+                } else {
+                    say("مش قادرة أحرك الصفحة.")
+                }
             }
 
             has(command, "افتح الاعدادات", "افتح الضبط") -> {
@@ -314,7 +331,6 @@ class NovaBackgroundService : Service(), TextToSpeech.OnInitListener {
     }
 
     private fun openApp(pkg: String, name: String) {
-
         val intent = packageManager.getLaunchIntentForPackage(pkg)
 
         if (intent == null) {
@@ -327,10 +343,7 @@ class NovaBackgroundService : Service(), TextToSpeech.OnInitListener {
 
     private fun openCamera() {
         say("حاضر، بفتح الكاميرا.")
-
-        launch(
-            Intent("android.media.action.IMAGE_CAPTURE")
-        )
+        launch(Intent("android.media.action.IMAGE_CAPTURE"))
     }
 
     private fun launch(intent: Intent) {
@@ -371,8 +384,60 @@ class NovaBackgroundService : Service(), TextToSpeech.OnInitListener {
         }
     }
 
-    override fun onInit(status: Int) {
+    // انتظار انتهاء نطق نوفا قبل بدء التسجيل
+    private fun sayThen(text: String, after: () -> Unit) {
+        if (!ttsReady || !active.get()) {
+            handler.post {
+                if (active.get()) after()
+            }
+            return
+        }
 
+        val utteranceId = "nova_${System.nanoTime()}"
+
+        tts?.setOnUtteranceProgressListener(
+            object : UtteranceProgressListener() {
+
+                override fun onStart(id: String?) = Unit
+
+                override fun onDone(id: String?) {
+                    if (id == utteranceId) {
+                        handler.post {
+                            if (active.get()) after()
+                        }
+                    }
+                }
+
+                @Deprecated("Deprecated in Java")
+                override fun onError(id: String?) {
+                    if (id == utteranceId) {
+                        handler.post {
+                            if (active.get()) after()
+                        }
+                    }
+                }
+
+                override fun onError(id: String?, errorCode: Int) {
+                    onError(id)
+                }
+            }
+        )
+
+        val result = tts?.speak(
+            text,
+            TextToSpeech.QUEUE_FLUSH,
+            null,
+            utteranceId
+        ) ?: TextToSpeech.ERROR
+
+        if (result == TextToSpeech.ERROR) {
+            handler.postDelayed({
+                if (active.get()) after()
+            }, 2500)
+        }
+    }
+
+    override fun onInit(status: Int) {
         if (status == TextToSpeech.SUCCESS) {
 
             val result = tts?.setLanguage(Locale("ar", "EG"))
@@ -395,11 +460,9 @@ class NovaBackgroundService : Service(), TextToSpeech.OnInitListener {
     }
 
     private fun stopNova() {
-
         active.set(false)
 
         VoskWakeWord.stopListening()
-
         handler.removeCallbacksAndMessages(null)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
@@ -413,11 +476,9 @@ class NovaBackgroundService : Service(), TextToSpeech.OnInitListener {
     }
 
     override fun onDestroy() {
-
         active.set(false)
 
         VoskWakeWord.stopListening()
-
         handler.removeCallbacksAndMessages(null)
 
         tts?.stop()
