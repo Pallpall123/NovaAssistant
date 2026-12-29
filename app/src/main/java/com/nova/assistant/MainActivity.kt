@@ -2,7 +2,10 @@
 package com.nova.assistant
 
 import android.Manifest
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
@@ -16,21 +19,30 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
-import android.speech.tts.TextToSpeech
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
-import java.util.Locale
 
-class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
+class MainActivity : AppCompatActivity() {
 
     private lateinit var statusText: TextView
 
-    private var voice: TextToSpeech? = null
-    private var voiceReady = false
     private var assistantRunning = false
+    private var receiverRegistered = false
 
     private val handler = Handler(Looper.getMainLooper())
+
+    private val statusReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == NovaBackgroundService.ACTION_STATUS) {
+                val message = intent.getStringExtra(
+                    NovaBackgroundService.EXTRA_MESSAGE
+                ) ?: return
+
+                statusText.text = message
+            }
+        }
+    }
 
     private val modelPicker =
         registerForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
@@ -39,10 +51,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
                 VoicePrint.initializeFromUri(this, uri) { success, message ->
                     showResult(success, message)
-
-                    if (success) {
-                        speak("تم تجهيز نموذج بصمة الصوت.")
-                    }
                 }
             }
         }
@@ -56,7 +64,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
                 VoskWakeWord.importModel(this, uri) { success, message ->
                     showResult(success, message)
-                    speak(message)
                 }
             }
         }
@@ -69,23 +76,18 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 startAssistantAfterPermission()
             } else {
                 statusText.text = "لازم تسمح باستخدام الميكروفون."
-                speak("محتاجة إذن الميكروفون.")
             }
         }
 
-    // طلب إذن الإشعارات
     private val notificationPermissionLauncher =
         registerForActivityResult(
             ActivityResultContracts.RequestPermission()
         ) {
-            // نكمل التشغيل حتى لو المستخدم رفض الإشعارات
             prepareAssistant()
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
-        voice = TextToSpeech(this, this)
 
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -117,9 +119,9 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             text = "تسجيل بصمتي"
             setOnClickListener {
                 if (hasMicrophonePermission()) {
+                    statusText.text = "جاري تسجيل بصمتك..."
                     VoicePrint.registerOwner(this@MainActivity) { success, message ->
                         showResult(success, message)
-                        speak(message)
                     }
                 } else {
                     permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
@@ -190,6 +192,36 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         setContentView(layout)
     }
 
+    override fun onStart() {
+        super.onStart()
+
+        if (!receiverRegistered) {
+            val filter = IntentFilter(NovaBackgroundService.ACTION_STATUS)
+
+            if (Build.VERSION.SDK_INT >= 33) {
+                registerReceiver(
+                    statusReceiver,
+                    filter,
+                    Context.RECEIVER_NOT_EXPORTED
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                registerReceiver(statusReceiver, filter)
+            }
+
+            receiverRegistered = true
+        }
+    }
+
+    override fun onStop() {
+        if (receiverRegistered) {
+            unregisterReceiver(statusReceiver)
+            receiverRegistered = false
+        }
+
+        super.onStop()
+    }
+
     private fun hasMicrophonePermission(): Boolean {
         return ContextCompat.checkSelfPermission(
             this,
@@ -201,7 +233,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
         if (!VoicePrint.hasOwnerVoice(this)) {
             statusText.text = "سجل بصمتك الصوتية الأول."
-            speak("لازم تسجل بصمتك الأول.")
             return
         }
 
@@ -209,8 +240,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun checkVoiceIdentity(startAfterMatch: Boolean) {
-
-        voice?.stop()
 
         statusText.text =
             "اتكلم دلوقتي بصوتك الطبيعي لمدة 5 ثوانٍ..."
@@ -224,18 +253,16 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 showResult(matched, message)
 
                 if (matched && startAfterMatch) {
+                    statusText.text = "تم التأكد من هويتك. جاري تشغيل نوفا..."
                     requestNotificationPermissionAndStart()
                 } else if (!matched) {
-                    speak("الصوت مش مطابق.")
-                } else {
-                    speak(message)
+                    statusText.text = "فشل التأكد من بصمة الصوت. حاول مرة أخرى."
                 }
             }
 
         }, 700)
     }
 
-    // طلب الإشعارات قبل تشغيل خدمة الخلفية
     private fun requestNotificationPermissionAndStart() {
 
         if (Build.VERSION.SDK_INT >= 33) {
@@ -273,7 +300,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             assistantRunning = true
 
             statusText.text =
-                "نوفا شغالة في الخلفية. نادِيها: سامعني"
+                "نوفا شغالة. قول سامعني ثم الأمر."
 
         } catch (e: Exception) {
 
@@ -300,88 +327,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         statusText.text = "نوفا توقفت."
     }
 
-    private fun normalize(value: String): String {
-        return value.lowercase(Locale("ar", "EG"))
-            .replace("أ", "ا")
-            .replace("إ", "ا")
-            .replace("آ", "ا")
-            .replace("ى", "ي")
-            .replace("ة", "ه")
-            .replace("ـ", "")
-            .replace(Regex("[ًٌٍَُِّْ]"), "")
-            .replace(Regex("\\s+"), " ")
-            .trim()
-    }
-
-    private fun containsAny(text: String, vararg phrases: String): Boolean {
-        return phrases.any {
-            text.contains(normalize(it))
-        }
-    }
-
-    private fun openApp(packageName: String, appName: String) {
-        try {
-            val launchIntent =
-                packageManager.getLaunchIntentForPackage(packageName)
-
-            if (launchIntent == null) {
-                speak("مش لاقية تطبيق $appName على الموبايل.")
-                statusText.text = "التطبيق غير موجود: $appName"
-                return
-            }
-
-            speak("حاضر، بفتح $appName.")
-
-            launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            startActivity(launchIntent)
-
-        } catch (e: Exception) {
-            statusText.text = "تعذر فتح $appName: ${e.message}"
-            speak("مش قادرة أفتح التطبيق.")
-        }
-    }
-
-    private fun openCamera() {
-        try {
-            val intent =
-                Intent("android.media.action.IMAGE_CAPTURE")
-
-            if (intent.resolveActivity(packageManager) != null) {
-                speak("حاضر، بفتح الكاميرا.")
-                startActivity(intent)
-            } else {
-                speak("الكاميرا مش متاحة.")
-            }
-        } catch (e: Exception) {
-            speak("تعذر فتح الكاميرا.")
-        }
-    }
-
-    private fun openSettings() {
-        try {
-            speak("حاضر، بفتح الإعدادات.")
-            startActivity(Intent(Settings.ACTION_SETTINGS))
-        } catch (e: Exception) {
-            speak("تعذر فتح الإعدادات.")
-        }
-    }
-
-    private fun goHome() {
-        speak("حاضر.")
-
-        val intent = Intent(Intent.ACTION_MAIN).apply {
-            addCategory(Intent.CATEGORY_HOME)
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK
-        }
-
-        startActivity(intent)
-    }
-
-    private fun goBack() {
-        speak("حاضر.")
-        onBackPressedDispatcher.onBackPressed()
-    }
-
     private fun showResult(success: Boolean, message: String) {
         statusText.text = message
 
@@ -392,49 +337,9 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         ).show()
     }
 
-    private fun speak(text: String) {
-        if (voiceReady) {
-            voice?.speak(
-                text,
-                TextToSpeech.QUEUE_FLUSH,
-                null,
-                "nova_reply"
-            )
-        }
-    }
-
-    override fun onInit(status: Int) {
-
-        if (status == TextToSpeech.SUCCESS) {
-
-            val result = voice?.setLanguage(
-                Locale("ar", "EG")
-            )
-
-            voiceReady =
-                result != TextToSpeech.LANG_MISSING_DATA &&
-                result != TextToSpeech.LANG_NOT_SUPPORTED
-
-            voice?.setSpeechRate(0.9f)
-            voice?.setPitch(1.05f)
-
-            if (!voiceReady) {
-                statusText.text =
-                    "الصوت العربي غير متاح على الجهاز."
-            }
-        }
-    }
-
     override fun onDestroy() {
-
         assistantRunning = false
-
         handler.removeCallbacksAndMessages(null)
-
-        voice?.stop()
-        voice?.shutdown()
-        voice = null
-
         super.onDestroy()
     }
 }
