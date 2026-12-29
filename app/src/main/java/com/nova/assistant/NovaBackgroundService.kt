@@ -51,7 +51,15 @@ class NovaBackgroundService : Service() {
 
         if (active.compareAndSet(false, true)) {
             try {
-                startForeground(NOTIFICATION_ID, buildNotification())
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    startForeground(
+                        NOTIFICATION_ID,
+                        buildNotification(),
+                        android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                    )
+                } else {
+                    startForeground(NOTIFICATION_ID, buildNotification())
+                }
 
                 updateStatus("نوفا بدأت التشغيل وبتجهز النماذج...")
                 loadModels()
@@ -78,7 +86,9 @@ class NovaBackgroundService : Service() {
         }
     }
 
-    private fun buildNotification(message: String = "جاري تجهيز نوفا..."): Notification {
+    private fun buildNotification(
+        message: String = "جاري تجهيز نوفا..."
+    ): Notification {
         val openIntent = Intent(this, MainActivity::class.java)
 
         val pending = PendingIntent.getActivity(
@@ -103,8 +113,8 @@ class NovaBackgroundService : Service() {
 
     private fun updateNotification(message: String) {
         try {
-            val manager = getSystemService(NotificationManager::class.java)
-            manager.notify(NOTIFICATION_ID, buildNotification(message))
+            getSystemService(NotificationManager::class.java)
+                .notify(NOTIFICATION_ID, buildNotification(message))
         } catch (_: Exception) {
         }
     }
@@ -116,6 +126,7 @@ class NovaBackgroundService : Service() {
             setPackage(packageName)
             putExtra(EXTRA_MESSAGE, message)
         }
+
         sendBroadcast(intent)
     }
 
@@ -156,9 +167,10 @@ class NovaBackgroundService : Service() {
 
             if (voiceModelReady && recognitionModelReady) {
                 updateStatus("نوفا جاهزة. مستنية كلمة: سامعني")
+
                 handler.postDelayed({
                     listenForWakeWord()
-                }, 300)
+                }, 500)
             }
         }
     }
@@ -166,34 +178,40 @@ class NovaBackgroundService : Service() {
     private fun listenForWakeWord() {
         if (!active.get() || !recognitionModelReady) return
 
-        updateStatus("نوفا بتسمعك الآن... قول سامعني")
+        updateStatus("نوفا بتسمعك الآن. قول سامعني")
 
-        VoskWakeWord.listenForCommand(this, 6500L) { success, text ->
+        VoskWakeWord.listenForCommand(
+            context = this,
+            durationMs = 60000L,
+            onPartial = { partial ->
+                if (active.get()) {
+                    updateStatus("سمعت جزءًا من كلامك: $partial")
+                }
+            }
+        ) { success, text ->
 
             if (!active.get()) return@listenForCommand
 
-            handler.post {
-                if (!active.get()) return@post
+            if (success && text.isNotBlank()) {
+                updateStatus("نوفا سمعت: $text")
 
-                if (success && text.isNotBlank()) {
-                    updateStatus("نوفا سمعت: $text")
+                if (normalize(text).contains("سامعني")) {
+                    updateStatus("سمعتك. قول الأمر دلوقتي.")
 
-                    if (normalize(text).contains("سامعني")) {
-                        updateStatus("سمعتك. قول الأمر دلوقتي.")
-                        handler.postDelayed({
-                            listenForCommand()
-                        }, 250)
-                    } else {
-                        handler.postDelayed({
-                            listenForWakeWord()
-                        }, 300)
-                    }
+                    handler.postDelayed({
+                        listenForCommand()
+                    }, 500)
                 } else {
-                    updateStatus("لم أسمع كلامًا واضحًا. بحاول أسمعك تاني...")
                     handler.postDelayed({
                         listenForWakeWord()
-                    }, 300)
+                    }, 500)
                 }
+            } else {
+                updateStatus(text)
+
+                handler.postDelayed({
+                    listenForWakeWord()
+                }, 1000)
             }
         }
     }
@@ -201,26 +219,30 @@ class NovaBackgroundService : Service() {
     private fun listenForCommand() {
         if (!active.get()) return
 
-        updateStatus("سامعك. قول الأمر الآن...")
+        updateStatus("سامعك. قول الأمر الآن")
 
-        VoskWakeWord.listenForCommand(this, 8000L) { success, text ->
+        VoskWakeWord.listenForCommand(
+            context = this,
+            durationMs = 15000L,
+            onPartial = { partial ->
+                if (active.get()) {
+                    updateStatus("بسمع الأمر: $partial")
+                }
+            }
+        ) { success, text ->
 
             if (!active.get()) return@listenForCommand
 
-            handler.post {
-                if (!active.get()) return@post
-
-                if (success && text.isNotBlank()) {
-                    updateStatus("الأمر اللي سمعته: $text")
-                    executeCommand(text)
-                } else {
-                    updateStatus("ما سمعتش الأمر. هارجع أستنى كلمة سامعني.")
-                }
-
-                handler.postDelayed({
-                    listenForWakeWord()
-                }, 700)
+            if (success && text.isNotBlank()) {
+                updateStatus("الأمر اللي سمعته: $text")
+                executeCommand(text)
+            } else {
+                updateStatus(text)
             }
+
+            handler.postDelayed({
+                listenForWakeWord()
+            }, 1000)
         }
     }
 
@@ -258,6 +280,7 @@ class NovaBackgroundService : Service() {
                 } else {
                     val intent = Intent(Intent.ACTION_MAIN)
                         .addCategory(Intent.CATEGORY_HOME)
+
                     launch(intent, "تم فتح الشاشة الرئيسية.")
                 }
             }
@@ -312,9 +335,11 @@ class NovaBackgroundService : Service() {
 
             has(command, "اقفل نوفا", "ايقاف نوفا", "اسكتي") -> {
                 updateStatus("نوفا توقفت.")
+
                 handler.postDelayed({
                     stopNova()
                 }, 500)
+
                 return
             }
 
