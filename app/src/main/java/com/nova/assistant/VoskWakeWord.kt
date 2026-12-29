@@ -38,12 +38,80 @@ object VoskWakeWord {
         success: Boolean,
         message: String
     ) {
-        handler.post {
-            callback(success, message)
-        }
+        handler.post { callback(success, message) }
     }
 
     fun isReady(): Boolean = model != null
+
+    private fun validModel(folder: File): Boolean {
+        val am = File(folder, "am")
+        val conf = File(folder, "conf")
+        val graph = File(folder, "graph")
+
+        return am.isDirectory &&
+            conf.isDirectory &&
+            graph.isDirectory &&
+            am.listFiles()?.isNotEmpty() == true &&
+            conf.listFiles()?.isNotEmpty() == true &&
+            graph.listFiles()?.isNotEmpty() == true
+    }
+
+    private fun findModelRoot(folder: File, depth: Int = 0): File? {
+        if (validModel(folder)) return folder
+        if (depth >= 3) return null
+
+        val children = folder.listFiles() ?: return null
+
+        for (child in children) {
+            if (child.isDirectory) {
+                val found = findModelRoot(child, depth + 1)
+                if (found != null) return found
+            }
+        }
+
+        return null
+    }
+
+    private fun copyTree(source: DocumentFile, destination: File) {
+        if (!source.isDirectory) {
+            throw Exception("المصدر المختار ليس مجلداً")
+        }
+
+        if (!destination.exists() && !destination.mkdirs()) {
+            throw Exception("تعذر إنشاء مجلد النسخ")
+        }
+
+        val items = source.listFiles()
+
+        if (items.isEmpty()) {
+            throw Exception("المجلد المختار فارغ أو لا يمكن قراءته")
+        }
+
+        for (item in items) {
+            val name = item.name
+                ?: throw Exception("يوجد ملف بدون اسم")
+
+            val output = File(destination, name)
+
+            if (item.isDirectory) {
+                copyTree(item, output)
+            } else {
+                val input = sourceContext
+                    ?.contentResolver
+                    ?.openInputStream(item.uri)
+                    ?: throw Exception("تعذر قراءة الملف: $name")
+
+                input.use {
+                    output.outputStream().use { out ->
+                        it.copyTo(out)
+                    }
+                }
+            }
+        }
+    }
+
+    @Volatile
+    private var sourceContext: Context? = null
 
     fun importModel(
         context: Context,
@@ -53,64 +121,90 @@ object VoskWakeWord {
         val app = context.applicationContext
 
         executor.execute {
-            var success = false
-            var message = ""
+            var newModel: Model? = null
 
             try {
-                val source = DocumentFile.fromTreeUri(app, uri)
-                    ?: throw Exception("تعذر قراءة المجلد")
+                sourceContext = app
 
+                val source = DocumentFile.fromTreeUri(app, uri)
+                    ?: throw Exception("تعذر فتح المجلد المختار")
+
+                if (!source.isDirectory) {
+                    throw Exception("المصدر المختار ليس مجلداً")
+                }
+
+                val temp = File(app.filesDir, "${MODEL_FOLDER}_temp")
                 val target = File(app.filesDir, MODEL_FOLDER)
+                val backup = File(app.filesDir, "${MODEL_FOLDER}_backup")
+
+                temp.deleteRecursively()
+                temp.mkdirs()
+
+                copyTree(source, temp)
+
+                val modelRoot = findModelRoot(temp)
+                    ?: throw Exception(
+                        "لم أجد مجلدات am وconf وgraph داخل الاختيار. " +
+                        "المجلدات الموجودة: " +
+                        (temp.listFiles()?.joinToString { it.name } ?: "لا يوجد")
+                    )
+
+                val readyFolder = File(temp, "ready")
+                if (!modelRoot.copyRecursively(readyFolder, overwrite = true)) {
+                    throw Exception("تعذر تجهيز ملفات النموذج")
+                }
+
+                if (!validModel(readyFolder)) {
+                    throw Exception("ملفات النموذج غير مكتملة")
+                }
+
+                newModel = Model(readyFolder.absolutePath)
 
                 model?.close()
                 model = null
 
-                if (target.exists()) {
-                    target.deleteRecursively()
+                backup.deleteRecursively()
+
+                if (target.exists() && !target.renameTo(backup)) {
+                    throw Exception("تعذر حفظ النسخة القديمة")
                 }
 
-                target.mkdirs()
-
-                fun copyTree(folder: DocumentFile, destination: File) {
-                    destination.mkdirs()
-
-                    for (item in folder.listFiles()) {
-                        val name = item.name ?: continue
-                        val output = File(destination, name)
-
-                        if (item.isDirectory) {
-                            copyTree(item, output)
-                        } else {
-                            app.contentResolver
-                                .openInputStream(item.uri)?.use { input ->
-                                    output.outputStream().use { out ->
-                                        input.copyTo(out)
-                                    }
-                                } ?: throw Exception("تعذر نسخ $name")
-                        }
-                    }
+                if (!readyFolder.renameTo(target)) {
+                    backup.renameTo(target)
+                    throw Exception("تعذر تثبيت النموذج الجديد")
                 }
 
-                copyTree(source, target)
+                newModel.close()
+                newModel = Model(target.absolutePath)
+                model = newModel
+                newModel = null
 
-                if (
-                    !File(target, "am").exists() ||
-                    !File(target, "conf").exists() ||
-                    !File(target, "graph").exists()
-                ) {
-                    throw Exception("اختار مجلد النموذج العربي نفسه")
-                }
+                backup.deleteRecursively()
+                temp.deleteRecursively()
 
-                model = Model(target.absolutePath)
-
-                success = true
-                message = "تم تحميل نموذج Vosk العربي بنجاح"
+                deliver(callback, true, "تم تحميل نموذج Vosk العربي بنجاح")
 
             } catch (e: Exception) {
-                message = "فشل تحميل النموذج: ${e.message}"
-            }
+                try {
+                    newModel?.close()
+                } catch (_: Exception) {
+                }
 
-            deliver(callback, success, message)
+                val target = File(app.filesDir, MODEL_FOLDER)
+                val backup = File(app.filesDir, "${MODEL_FOLDER}_backup")
+
+                if (!target.exists() && backup.exists()) {
+                    backup.renameTo(target)
+                }
+
+                deliver(
+                    callback,
+                    false,
+                    "فشل تحميل النموذج: ${e.message ?: "خطأ غير معروف"}"
+                )
+            } finally {
+                sourceContext = null
+            }
         }
     }
 
@@ -126,30 +220,23 @@ object VoskWakeWord {
         val app = context.applicationContext
 
         executor.execute {
-            var success = false
-            var message = ""
-
             try {
                 val folder = File(app.filesDir, MODEL_FOLDER)
 
-                if (
-                    !File(folder, "am").exists() ||
-                    !File(folder, "conf").exists() ||
-                    !File(folder, "graph").exists()
-                ) {
+                if (!validModel(folder)) {
                     throw Exception("استورد نموذج التعرف العربي أولاً")
                 }
 
                 model = Model(folder.absolutePath)
 
-                success = true
-                message = "تم تجهيز نموذج التعرف العربي"
-
+                deliver(callback, true, "تم تجهيز نموذج التعرف العربي")
             } catch (e: Exception) {
-                message = "تعذر تجهيز النموذج: ${e.message}"
+                deliver(
+                    callback,
+                    false,
+                    "تعذر تجهيز النموذج: ${e.message}"
+                )
             }
-
-            deliver(callback, success, message)
         }
     }
 
@@ -177,10 +264,8 @@ object VoskWakeWord {
         stopRequested.set(false)
 
         executor.execute {
-
             var audio: AudioRecord? = null
             var recognizer: Recognizer? = null
-
             var resultSuccess = false
             var resultMessage = ""
 
@@ -210,11 +295,7 @@ object VoskWakeWord {
                     throw Exception("تعذر تشغيل الميكروفون")
                 }
 
-                recognizer = Recognizer(
-                    currentModel,
-                    RATE.toFloat()
-                )
-
+                recognizer = Recognizer(currentModel, RATE.toFloat())
                 audio.startRecording()
 
                 val buffer = ShortArray(2048)
@@ -225,16 +306,10 @@ object VoskWakeWord {
                     !stopRequested.get() &&
                     System.currentTimeMillis() - startTime < durationMs
                 ) {
-                    val count = audio.read(
-                        buffer,
-                        0,
-                        buffer.size
-                    )
+                    val count = audio.read(buffer, 0, buffer.size)
 
                     if (count > 0) {
-
                         if (recognizer.acceptWaveForm(buffer, count)) {
-
                             val part = JSONObject(recognizer.result)
                                 .optString("text", "")
 
@@ -242,7 +317,6 @@ object VoskWakeWord {
                                 recognizedParts.add(part)
                             }
                         }
-
                     } else if (count < 0) {
                         throw Exception("حدث خطأ أثناء قراءة الصوت")
                     }
@@ -260,7 +334,6 @@ object VoskWakeWord {
                 val finalText = recognizedParts.joinToString(" ").trim()
 
                 if (finalText.isBlank()) {
-                    resultSuccess = false
                     resultMessage = "لم أسمع أمراً واضحاً"
                 } else {
                     resultSuccess = true
@@ -268,19 +341,10 @@ object VoskWakeWord {
                 }
 
             } catch (e: Exception) {
-
-                resultSuccess = false
-                resultMessage =
-                    "خطأ في التعرف على الكلام: ${e.message}"
-
+                resultMessage = "خطأ في التعرف على الكلام: ${e.message}"
             } finally {
-
-                // تحرير الميكروفون أولاً
                 try {
-                    if (
-                        audio?.recordingState ==
-                        AudioRecord.RECORDSTATE_RECORDING
-                    ) {
+                    if (audio?.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
                         audio.stop()
                     }
                 } catch (_: Exception) {
@@ -291,29 +355,19 @@ object VoskWakeWord {
                 } catch (_: Exception) {
                 }
 
-                // إغلاق أداة التعرف
                 try {
                     recognizer?.close()
                 } catch (_: Exception) {
                 }
 
-                audio = null
-                recognizer = null
-
-                // السماح بجلسة استماع جديدة
                 listening.set(false)
 
-                // إرسال النتيجة بعد انتهاء تحرير الموارد
                 if (stopRequested.get()) {
                     resultSuccess = false
                     resultMessage = "تم إيقاف الاستماع"
                 }
 
-                deliver(
-                    callback,
-                    resultSuccess,
-                    resultMessage
-                )
+                deliver(callback, resultSuccess, resultMessage)
             }
         }
     }
