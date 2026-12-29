@@ -26,20 +26,18 @@ import androidx.core.content.ContextCompat
 class MainActivity : AppCompatActivity() {
 
     private lateinit var statusText: TextView
-
     private var assistantRunning = false
     private var receiverRegistered = false
+    private var testRunning = false
 
     private val handler = Handler(Looper.getMainLooper())
 
     private val statusReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action == NovaBackgroundService.ACTION_STATUS) {
-                val message = intent.getStringExtra(
+                statusText.text = intent.getStringExtra(
                     NovaBackgroundService.EXTRA_MESSAGE
                 ) ?: return
-
-                statusText.text = message
             }
         }
     }
@@ -48,7 +46,6 @@ class MainActivity : AppCompatActivity() {
         registerForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
             if (uri != null) {
                 statusText.text = "جاري تجهيز نموذج بصمة الصوت..."
-
                 VoicePrint.initializeFromUri(this, uri) { success, message ->
                     showResult(success, message)
                 }
@@ -61,7 +58,6 @@ class MainActivity : AppCompatActivity() {
         ) { uri: Uri? ->
             if (uri != null) {
                 statusText.text = "جاري استيراد نموذج التعرف العربي..."
-
                 VoskWakeWord.importModel(this, uri) { success, message ->
                     showResult(success, message)
                 }
@@ -160,6 +156,13 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        val testRecognitionButton = Button(this).apply {
+            text = "اختبار الميكروفون والتعرف العربي"
+            setOnClickListener {
+                startRecognitionTest()
+            }
+        }
+
         val accessibilityButton = Button(this).apply {
             text = "تفعيل التحكم في التطبيقات"
             setOnClickListener {
@@ -176,6 +179,7 @@ class MainActivity : AppCompatActivity() {
             verifyButton,
             startButton,
             chooseVoskButton,
+            testRecognitionButton,
             accessibilityButton
         ).forEach { button ->
             layout.addView(
@@ -190,6 +194,81 @@ class MainActivity : AppCompatActivity() {
         }
 
         setContentView(layout)
+    }
+
+    private fun startRecognitionTest() {
+        if (testRunning) return
+
+        if (!hasMicrophonePermission()) {
+            permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            return
+        }
+
+        if (assistantRunning) {
+            stopAssistant()
+            statusText.text = "تم إيقاف نوفا. جاري تجهيز اختبار الصوت..."
+            handler.postDelayed({
+                runRecognitionTest()
+            }, 1200)
+        } else {
+            runRecognitionTest()
+        }
+    }
+
+    private fun runRecognitionTest() {
+        if (isFinishing || isDestroyed) return
+
+        testRunning = true
+        statusText.text = "جاري تجهيز نموذج التعرف العربي..."
+
+        VoskWakeWord.loadSavedModel(this) { ready, message ->
+            if (isFinishing || isDestroyed) {
+                testRunning = false
+                return@loadSavedModel
+            }
+
+            if (!ready) {
+                testRunning = false
+                statusText.text = "تعذر تجهيز النموذج: $message"
+                return@loadSavedModel
+            }
+
+            statusText.text =
+                "قول جملة واضحة الآن، مثل: افتح واتساب. الاختبار لمدة 12 ثانية."
+
+            VoskWakeWord.listenForCommand(
+                context = this,
+                durationMs = 12000L,
+                onPartial = { partial ->
+                    if (!isFinishing && !isDestroyed) {
+                        statusText.text = "النموذج التقط: $partial"
+                    }
+                }
+            ) { success, result ->
+                if (isFinishing || isDestroyed) return@listenForCommand
+
+                if (result == "الاستماع يعمل بالفعل") {
+                    testRunning = false
+                    statusText.text =
+                        "فيه جلسة استماع شغالة بالفعل. أوقف نوفا وجرب تاني."
+                    return@listenForCommand
+                }
+
+                if (result == "تم إيقاف الاستماع") {
+                    testRunning = false
+                    statusText.text = result
+                    return@listenForCommand
+                }
+
+                if (success && result.isNotBlank()) {
+                    statusText.text = "النص الذي تعرّف عليه النموذج:\n$result"
+                } else {
+                    statusText.text = "نتيجة اختبار الصوت:\n$result"
+                }
+
+                testRunning = false
+            }
+        }
     }
 
     override fun onStart() {
@@ -218,7 +297,6 @@ class MainActivity : AppCompatActivity() {
             unregisterReceiver(statusReceiver)
             receiverRegistered = false
         }
-
         super.onStop()
     }
 
@@ -230,43 +308,37 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startAssistantAfterPermission() {
-
         if (!VoicePrint.hasOwnerVoice(this)) {
             statusText.text = "سجل بصمتك الصوتية الأول."
             return
         }
-
         checkVoiceIdentity(true)
     }
 
     private fun checkVoiceIdentity(startAfterMatch: Boolean) {
-
         statusText.text =
             "اتكلم دلوقتي بصوتك الطبيعي لمدة 5 ثوانٍ..."
 
         handler.postDelayed({
-
             if (isFinishing || isDestroyed) return@postDelayed
 
             VoicePrint.verifyOwner(this) { matched, message ->
-
                 showResult(matched, message)
 
                 if (matched && startAfterMatch) {
-                    statusText.text = "تم التأكد من هويتك. جاري تشغيل نوفا..."
+                    statusText.text =
+                        "تم التأكد من هويتك. جاري تشغيل نوفا..."
                     requestNotificationPermissionAndStart()
                 } else if (!matched) {
-                    statusText.text = "فشل التأكد من بصمة الصوت. حاول مرة أخرى."
+                    statusText.text =
+                        "فشل التأكد من بصمة الصوت. حاول مرة أخرى."
                 }
             }
-
         }, 700)
     }
 
     private fun requestNotificationPermissionAndStart() {
-
         if (Build.VERSION.SDK_INT >= 33) {
-
             val granted = ContextCompat.checkSelfPermission(
                 this,
                 Manifest.permission.POST_NOTIFICATIONS
@@ -279,12 +351,10 @@ class MainActivity : AppCompatActivity() {
                 return
             }
         }
-
         prepareAssistant()
     }
 
     private fun prepareAssistant() {
-
         statusText.text = "بشغل نوفا في الخلفية..."
 
         try {
@@ -296,23 +366,15 @@ class MainActivity : AppCompatActivity() {
             }
 
             ContextCompat.startForegroundService(this, intent)
-
             assistantRunning = true
-
-            statusText.text =
-                "نوفا شغالة. قول سامعني ثم الأمر."
-
+            statusText.text = "نوفا شغالة. قول سامعني ثم الأمر."
         } catch (e: Exception) {
-
             assistantRunning = false
-
-            statusText.text =
-                "تعذر تشغيل نوفا: ${e.message}"
+            statusText.text = "تعذر تشغيل نوفا: ${e.message}"
         }
     }
 
     private fun stopAssistant() {
-
         assistantRunning = false
 
         val intent = Intent(
@@ -323,18 +385,12 @@ class MainActivity : AppCompatActivity() {
         }
 
         startService(intent)
-
         statusText.text = "نوفا توقفت."
     }
 
     private fun showResult(success: Boolean, message: String) {
         statusText.text = message
-
-        Toast.makeText(
-            this,
-            message,
-            Toast.LENGTH_LONG
-        ).show()
+        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
     }
 
     override fun onDestroy() {
