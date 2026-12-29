@@ -72,6 +72,9 @@ object VoskWakeWord {
         return null
     }
 
+    @Volatile
+    private var sourceContext: Context? = null
+
     private fun copyTree(source: DocumentFile, destination: File) {
         if (!source.isDirectory) {
             throw Exception("المصدر المختار ليس مجلداً")
@@ -88,9 +91,7 @@ object VoskWakeWord {
         }
 
         for (item in items) {
-            val name = item.name
-                ?: throw Exception("يوجد ملف بدون اسم")
-
+            val name = item.name ?: throw Exception("يوجد ملف بدون اسم")
             val output = File(destination, name)
 
             if (item.isDirectory) {
@@ -109,9 +110,6 @@ object VoskWakeWord {
             }
         }
     }
-
-    @Volatile
-    private var sourceContext: Context? = null
 
     fun importModel(
         context: Context,
@@ -143,16 +141,11 @@ object VoskWakeWord {
                 copyTree(source, temp)
 
                 val modelRoot = findModelRoot(temp)
-                    ?: throw Exception(
-                        "لم أجد مجلدات am وconf وgraph داخل الاختيار. " +
-                        "المجلدات الموجودة: " +
-                        (temp.listFiles()?.joinToString { it.name } ?: "لا يوجد")
-                    )
+                    ?: throw Exception("لم أجد مجلدات am وconf وgraph داخل الاختيار")
 
                 val readyFolder = File(temp, "ready")
-                if (!modelRoot.copyRecursively(readyFolder, overwrite = true)) {
-                    throw Exception("تعذر تجهيز ملفات النموذج")
-                }
+
+                modelRoot.copyRecursively(readyFolder, overwrite = true)
 
                 if (!validModel(readyFolder)) {
                     throw Exception("ملفات النموذج غير مكتملة")
@@ -230,6 +223,7 @@ object VoskWakeWord {
                 model = Model(folder.absolutePath)
 
                 deliver(callback, true, "تم تجهيز نموذج التعرف العربي")
+
             } catch (e: Exception) {
                 deliver(
                     callback,
@@ -242,7 +236,8 @@ object VoskWakeWord {
 
     fun listenForCommand(
         context: Context,
-        durationMs: Long = 6500L,
+        durationMs: Long = 60000L,
+        onPartial: ((String) -> Unit)? = null,
         callback: (Boolean, String) -> Unit
     ) {
         if (!listening.compareAndSet(false, true)) {
@@ -280,7 +275,7 @@ object VoskWakeWord {
                 )
 
                 if (minimum <= 0) {
-                    throw Exception("الميكروفون غير متاح")
+                    throw Exception("الميكروفون غير متاح: $minimum")
                 }
 
                 audio = AudioRecord(
@@ -292,15 +287,20 @@ object VoskWakeWord {
                 )
 
                 if (audio.state != AudioRecord.STATE_INITIALIZED) {
-                    throw Exception("تعذر تشغيل الميكروفون")
+                    throw Exception("تعذر تهيئة الميكروفون")
                 }
 
                 recognizer = Recognizer(currentModel, RATE.toFloat())
                 audio.startRecording()
 
+                if (audio.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+                    throw Exception("الميكروفون لم يبدأ التسجيل")
+                }
+
                 val buffer = ShortArray(2048)
                 val recognizedParts = mutableListOf<String>()
                 val startTime = System.currentTimeMillis()
+                var lastPartial = ""
 
                 while (
                     !stopRequested.get() &&
@@ -312,19 +312,35 @@ object VoskWakeWord {
                         if (recognizer.acceptWaveForm(buffer, count)) {
                             val part = JSONObject(recognizer.result)
                                 .optString("text", "")
+                                .trim()
 
                             if (part.isNotBlank()) {
                                 recognizedParts.add(part)
+                                deliver(callback, true, part)
+                            }
+
+                            lastPartial = ""
+                        } else {
+                            val partial = JSONObject(recognizer.partialResult)
+                                .optString("partial", "")
+                                .trim()
+
+                            if (partial.isNotBlank() && partial != lastPartial) {
+                                lastPartial = partial
+                                handler.post {
+                                    onPartial?.invoke(partial)
+                                }
                             }
                         }
                     } else if (count < 0) {
-                        throw Exception("حدث خطأ أثناء قراءة الصوت")
+                        throw Exception("خطأ قراءة الميكروفون: $count")
                     }
                 }
 
                 if (!stopRequested.get()) {
                     val lastPart = JSONObject(recognizer.finalResult)
                         .optString("text", "")
+                        .trim()
 
                     if (lastPart.isNotBlank()) {
                         recognizedParts.add(lastPart)
@@ -333,15 +349,15 @@ object VoskWakeWord {
 
                 val finalText = recognizedParts.joinToString(" ").trim()
 
-                if (finalText.isBlank()) {
-                    resultMessage = "لم أسمع أمراً واضحاً"
-                } else {
+                if (finalText.isNotBlank()) {
                     resultSuccess = true
                     resultMessage = finalText
+                } else {
+                    resultMessage = "لم يتم التعرف على كلام خلال مدة الاستماع"
                 }
 
             } catch (e: Exception) {
-                resultMessage = "خطأ في التعرف على الكلام: ${e.message}"
+                resultMessage = "خطأ في الميكروفون أو التعرف: ${e.message}"
             } finally {
                 try {
                     if (audio?.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
