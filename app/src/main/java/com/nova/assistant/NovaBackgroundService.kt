@@ -21,7 +21,6 @@ class NovaBackgroundService : Service() {
         const val ACTION_START = "com.nova.assistant.START_BACKGROUND"
         const val ACTION_STOP = "com.nova.assistant.STOP_BACKGROUND"
         const val ACTION_STATUS = "com.nova.assistant.STATUS"
-
         const val EXTRA_MESSAGE = "message"
 
         private const val CHANNEL_ID = "nova_background"
@@ -52,28 +51,18 @@ class NovaBackgroundService : Service() {
 
         if (active.compareAndSet(false, true)) {
             try {
-                val notification = buildNotification()
+                startForeground(NOTIFICATION_ID, buildNotification())
 
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    startForeground(
-                        NOTIFICATION_ID,
-                        notification,
-                        android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-                    )
-                } else {
-                    startForeground(NOTIFICATION_ID, notification)
-                }
-
-                updateStatus("نوفا شغالة. قول: سامعني")
+                updateStatus("نوفا بدأت التشغيل وبتجهز النماذج...")
                 loadModels()
 
             } catch (e: Exception) {
-                updateStatus("حصل خطأ أثناء تشغيل نوفا: ${e.message}")
+                updateStatus("خطأ أثناء تشغيل نوفا: ${e.message}")
                 stopNova()
             }
         }
 
-        return START_NOT_STICKY
+        return START_STICKY
     }
 
     private fun createNotificationChannel() {
@@ -89,7 +78,7 @@ class NovaBackgroundService : Service() {
         }
     }
 
-    private fun buildNotification(): Notification {
+    private fun buildNotification(message: String = "جاري تجهيز نوفا..."): Notification {
         val openIntent = Intent(this, MainActivity::class.java)
 
         val pending = PendingIntent.getActivity(
@@ -102,15 +91,27 @@ class NovaBackgroundService : Service() {
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-            .setContentTitle("نوفا شغالة")
-            .setContentText("مستنية كلمة: سامعني")
+            .setContentTitle("نوفا")
+            .setContentText(message)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(message))
             .setContentIntent(pending)
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .build()
     }
 
+    private fun updateNotification(message: String) {
+        try {
+            val manager = getSystemService(NotificationManager::class.java)
+            manager.notify(NOTIFICATION_ID, buildNotification(message))
+        } catch (_: Exception) {
+        }
+    }
+
     private fun updateStatus(message: String) {
+        updateNotification(message)
+
         val intent = Intent(ACTION_STATUS).apply {
             setPackage(packageName)
             putExtra(EXTRA_MESSAGE, message)
@@ -121,8 +122,9 @@ class NovaBackgroundService : Service() {
     private fun loadModels() {
         if (!active.get()) return
 
-        VoicePrint.loadSavedModel(this) { success, message ->
+        updateStatus("جاري تحميل نموذج بصمة الصوت...")
 
+        VoicePrint.loadSavedModel(this) { success, message ->
             if (!active.get()) return@loadSavedModel
 
             if (!success) {
@@ -139,12 +141,13 @@ class NovaBackgroundService : Service() {
     private fun loadRecognitionModel() {
         if (!active.get()) return
 
-        VoskWakeWord.loadSavedModel(this) { success, message ->
+        updateStatus("جاري تجهيز نموذج التعرف على الكلام...")
 
+        VoskWakeWord.loadSavedModel(this) { success, message ->
             if (!active.get()) return@loadSavedModel
 
             if (!success) {
-                updateStatus("تعذر تجهيز نموذج التعرف على الكلام: $message")
+                updateStatus("تعذر تجهيز نموذج الكلام: $message")
                 stopNova()
                 return@loadSavedModel
             }
@@ -152,8 +155,10 @@ class NovaBackgroundService : Service() {
             recognitionModelReady = true
 
             if (voiceModelReady && recognitionModelReady) {
-                updateStatus("نوفا جاهزة. قول: سامعني")
-                listenForWakeWord()
+                updateStatus("نوفا جاهزة. مستنية كلمة: سامعني")
+                handler.postDelayed({
+                    listenForWakeWord()
+                }, 300)
             }
         }
     }
@@ -161,20 +166,34 @@ class NovaBackgroundService : Service() {
     private fun listenForWakeWord() {
         if (!active.get() || !recognitionModelReady) return
 
-        VoskWakeWord.listenForCommand(
-            this,
-            6500L
-        ) { success, text ->
+        updateStatus("نوفا بتسمعك الآن... قول سامعني")
+
+        VoskWakeWord.listenForCommand(this, 6500L) { success, text ->
 
             if (!active.get()) return@listenForCommand
 
-            if (success && normalize(text).contains("سامعني")) {
-                updateStatus("سمعتك. قول الأمر دلوقتي.")
-                listenForCommand()
-            } else {
-                handler.postDelayed({
-                    listenForWakeWord()
-                }, 250)
+            handler.post {
+                if (!active.get()) return@post
+
+                if (success && text.isNotBlank()) {
+                    updateStatus("نوفا سمعت: $text")
+
+                    if (normalize(text).contains("سامعني")) {
+                        updateStatus("سمعتك. قول الأمر دلوقتي.")
+                        handler.postDelayed({
+                            listenForCommand()
+                        }, 250)
+                    } else {
+                        handler.postDelayed({
+                            listenForWakeWord()
+                        }, 300)
+                    }
+                } else {
+                    updateStatus("لم أسمع كلامًا واضحًا. بحاول أسمعك تاني...")
+                    handler.postDelayed({
+                        listenForWakeWord()
+                    }, 300)
+                }
             }
         }
     }
@@ -182,23 +201,26 @@ class NovaBackgroundService : Service() {
     private fun listenForCommand() {
         if (!active.get()) return
 
-        VoskWakeWord.listenForCommand(
-            this,
-            8000L
-        ) { success, text ->
+        updateStatus("سامعك. قول الأمر الآن...")
+
+        VoskWakeWord.listenForCommand(this, 8000L) { success, text ->
 
             if (!active.get()) return@listenForCommand
 
-            if (success && text.isNotBlank()) {
-                updateStatus("سمعت: $text")
-                executeCommand(text)
-            } else {
-                updateStatus("ما سمعتش الأمر. قول سامعني وحاول تاني.")
-            }
+            handler.post {
+                if (!active.get()) return@post
 
-            handler.postDelayed({
-                listenForWakeWord()
-            }, 700)
+                if (success && text.isNotBlank()) {
+                    updateStatus("الأمر اللي سمعته: $text")
+                    executeCommand(text)
+                } else {
+                    updateStatus("ما سمعتش الأمر. هارجع أستنى كلمة سامعني.")
+                }
+
+                handler.postDelayed({
+                    listenForWakeWord()
+                }, 700)
+            }
         }
     }
 
@@ -296,9 +318,7 @@ class NovaBackgroundService : Service() {
                 return
             }
 
-            else -> updateStatus(
-                "الأمر اللي سمعته غير معروف: $raw"
-            )
+            else -> updateStatus("الأمر اللي سمعته غير معروف: $raw")
         }
     }
 
